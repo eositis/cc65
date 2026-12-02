@@ -1022,12 +1022,18 @@ static void ParseTypeSpec (DeclSpec* D, long Default, TypeCode Qualifiers)
 
         case TOK_FLOAT:
             NextToken ();
+            if (CPU == CPU_65816) {
+                Error ("Floating point types are not supported on this target");
+            }
             D->Type[0].C = T_FLOAT;
             D->Type[1].C = T_END;
             break;
 
         case TOK_DOUBLE:
             NextToken ();
+            if (CPU == CPU_65816) {
+                Error ("Floating point types are not supported on this target");
+            }
             D->Type[0].C = T_DOUBLE;
             D->Type[1].C = T_END;
             break;
@@ -1255,6 +1261,9 @@ static void ParseAnsiParamList (FuncDesc* F)
         /* Allow an ellipsis as last parameter */
         if (CurTok.Tok == TOK_ELLIPSIS) {
             NextToken ();
+            if (CPU == CPU_65816) {
+                Error ("Variadic functions are not supported on this target");
+            }
             F->Flags |= FD_VARIADIC;
             break;
         }

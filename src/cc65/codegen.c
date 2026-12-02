@@ -432,10 +432,6 @@ void g_defimport (const char* Name, int ZP)
 void g_importstartup (void)
 /* Forced import of the startup module */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     AddTextLine ("\t.forceimport\t__STARTUP__");
 }
 
@@ -445,7 +441,8 @@ void g_importmainargs (void)
 /* Forced import of a special symbol that handles arguments to main */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        Error ("Main function with arguments is not supported on this target");
+        return;
     }
 
     AddTextLine ("\t.forceimport\tinitmainargs");
@@ -2719,7 +2716,10 @@ void g_test (unsigned flags)
 
         case CF_LONG:
             if (CPU == CPU_65816) {
-                assert(0);
+                /* __tst32 sets Z for "A == 0 and X == 0" and leaves A and
+                ** X untouched.
+                */
+                AddCodeLine ("jsr __tst32");
                 break;
             }
 
@@ -2836,7 +2836,47 @@ void g_swap (unsigned flags)
 */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Fixed direct page scratch slots, see the crt0.s header:
+        ** $E0/$E1 = indirect call target, $E2..$E9 = swap staging.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                /* Exchange the 16 bit primary (entirely in A) with the
+                ** word at the top of the hardware stack. X untouched.
+                */
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("lda $1,s");
+                AddCodeLine ("sta $1,s");
+                AddCodeLine ("lda $00E2");
+                break;
+
+            case CF_LONG:
+                /* Exchange the 32 bit primary (A = low, X = high) with the
+                ** two words at the top of the stack. Staging through the
+                ** direct page leaves the stack depth, and with it the
+                ** return address, exactly as it was.
+                */
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("stx $00E4");
+                AddCodeLine ("lda $1,s");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("lda $3,s");
+                AddCodeLine ("sta $00E8");
+                AddCodeLine ("lda $00E2");
+                AddCodeLine ("sta $5,s");
+                AddCodeLine ("lda $00E4");
+                AddCodeLine ("sta $7,s");
+                AddCodeLine ("lda $00E6");
+                AddCodeLine ("ldx $00E8");
+                break;
+
+            default:
+                typeerror (flags);
+
+        }
+        return;
     }
 
     switch (flags & CF_TYPEMASK) {
@@ -2862,11 +2902,11 @@ void g_call (unsigned Flags, const char* Label, unsigned ArgSize)
 /* Call the specified subroutine name */
 {
     if (CPU == CPU_65816) {
-        printf("%s(Flags = %#x, Label = %s, ArgSize = %#x)\n", __func__, Flags, Label, ArgSize);
-        if ((Flags & CF_FIXARGC) == 0) {
-            assert(0);
-        }
-
+        /* The caller always pops. ArgSize is the exact number of bytes
+        ** pushed, so it is correct even when the front end did not have a
+        ** prototype (CF_FIXARGC clear); variadic functions are rejected
+        ** by the parser on this target.
+        */
         AddCodeLine("jsr _%s", Label);
 
         g_drop(ArgSize);
@@ -2889,7 +2929,29 @@ void g_callind (unsigned Flags, unsigned ArgSize, int Offs)
 /* Call subroutine indirect */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+
+        if (Flags & CF_LOCAL) {
+            /* The function pointer is a local variable. Read the slot
+            ** exactly like g_getlocal would read it.
+            */
+            Offs -= StackPtr;
+            CheckLocalOffs (Offs);
+            AddCodeLine ("lda $%02x,s", (unsigned short) (Offs + 1));
+        }
+
+        /* Store the 16 bit target address into the data page scratch slot
+        ** and enter the trampoline with jsr. The hardware stack then holds
+        ** the same two byte return address as for a direct call, so the
+        ** callee can end with rts.
+        */
+        /* Fixed direct page slot for the call target (crt0.s owns the map) */
+        AddCodeLine ("sta $00E0");
+        AddCodeLine ("jsr __callind");
+
+        /* The caller pops the arguments */
+        g_drop (ArgSize);
+        StackPtr += ArgSize;
+        return;
     }
 
     if ((Flags & CF_LOCAL) == 0) {
@@ -2947,7 +3009,10 @@ void g_lateadjustSP (unsigned label)
 /* Adjust stack based on non-immediate data */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The caller pops the exact ArgSize with g_drop right after the
+        ** call, so the hardware stack pointer is already balanced here.
+        */
+        return;
     }
 
     AddCodeLine ("pha");
@@ -3011,9 +3076,16 @@ void g_space (int Space)
             /* this is actually a drop operation */
             g_drop(-Space);
         } else if (Space > 16) {
-            /* TODO: implement an add operation on the stack pointer
-             * since it will be cheaper if @Space is large */
-            assert(0);
+            /* Create the space by pushing copies of the primary. Like the
+            ** 6502 addysp path the contents are undefined; pha disturbs
+            ** neither the primary, the index registers nor the flags, and
+            ** the odd byte is padded the same way the small case does.
+            */
+            unsigned Count = (Space + 1) / 2;
+            while (Count--) {
+                AddCodeLine ("pha");
+            }
+
         } else if (Space != 0) {
             if (Space % 2 == 1) {
                 AddCodeLine("phb");
@@ -3059,7 +3131,8 @@ void g_cstackcheck (void)
 /* Check for a C stack overflow */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* No stack overflow check in the 65816 port */
+        return;
     }
 
     AddCodeLine ("jsr cstkchk");
@@ -3071,7 +3144,8 @@ void g_stackcheck (void)
 /* Check for a stack overflow */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* No stack overflow check in the 65816 port */
+        return;
     }
 
     AddCodeLine ("jsr stkchk");
