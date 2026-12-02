@@ -338,6 +338,11 @@ static void SetSys (const char* Sys)
             NewSymbol("__MY65816", 1);
             break;
 
+        case TGT_APPLE2GS:
+            NewSymbol ("__APPLE2__", 1);
+            NewSymbol ("__APPLE2GS__", 1);
+            break;
+
         default:
             AbEnd ("Invalid target name: '%s'", Sys);
 

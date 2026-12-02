@@ -54,3 +54,43 @@ The caller has to cleanup the arguments
 ## long (32 bit)
 
 values of long are stored in A/X
+
+# uC-GS targets (this fork)
+
+This tree adds the machine targets used by the uC-GS project, per
+`uC-GS/docs/cc65-iigs.md`. The Merlin32 sources and the GSSquared test
+harness in that repository are the machine oracle for everything here.
+
+## Targets
+
+- `apple2gs` — stage A. 65816 native mode (`g_preamble` emits
+  `.setcpu "65816"`, `.A16`, `.I16`), `int` 16 bits, near pointers 16 bits,
+  code/data/stack in bank `$00`, DP `0`, DBR `0`, hardware stack
+  `$1000-$1FFF` with `S = $1FFF`. Link with `cfg/apple2gs.cfg`: one raw
+  binary entered at `$2000`, crt0 in `STARTUP`. `float`, `long long` and
+  variadic calls are clean compile errors, never compiler asserts.
+- `ucgs` — stage B (added later): 32-bit `int`/`long`/pointers, software
+  stack at DP `$E4`, `JSL`/`RTL`, loaded at `$028000` by the phase-1 loader.
+
+The 65816 calling convention of the sections above (arguments on the
+hardware stack left-to-right, last argument also in `A`, caller pops,
+return value in `A`, `A:X` for `long`) is what `apple2gs` keeps.
+
+## Scoped build
+
+Do not use the upstream `all` target (the other machine libraries are out
+of scope and `libsrc/atari/w2cas.s` fails in this tree). Use:
+
+```
+make -f Makefile.ucgs tools    # bin/{ca65,cc65,ld65,ar65,co65,da65}
+make -f Makefile.ucgs lib      # lib/apple2gs.lib
+```
+
+## Tests
+
+`tests/cc65/` holds the 65816 codegen snippets (arithmetic, comparisons,
+switch, frames, statics, pointers, long, mul/div, calls, structs) with a
+host runner that compiles, assembles and links every snippet with
+`-t apple2gs` and diffs the generated code against `golden/`. Execution
+tests that must run on real firmware live in the uC-GS repository
+(`make cc65-gs2`, pinned GSSquared, ROM 01, 8 MB).

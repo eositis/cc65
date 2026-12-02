@@ -293,6 +293,11 @@ static void SetSys (const char* Sys)
             DefineNumericMacro("__MY65816__", 1);
             break;
 
+        case TGT_APPLE2GS:
+            DefineNumericMacro ("__APPLE2__", 1);
+            DefineNumericMacro ("__APPLE2GS__", 1);
+            break;
+
         default:
             AbEnd ("Unknown target system type %d", Target);
     }

@@ -86,6 +86,7 @@ typedef enum {
     TGT_C65,
     TGT_CX16,
     TGT_MY65816,
+    TGT_APPLE2GS,               /* IIgs, 65816 native, bank $00 (uC-GS stage A) */
     TGT_COUNT                   /* Number of target systems */
 } target_t;
 

@@ -144,6 +144,7 @@ struct TargetEntry {
 static const TargetEntry TargetMap[] = {
     {   "apple2",       TGT_APPLE2       },
     {   "apple2enh",    TGT_APPLE2ENH    },
+    {   "apple2gs",     TGT_APPLE2GS     },
     {   "atari",        TGT_ATARI        },
     {   "atari2600",    TGT_ATARI2600    },
     {   "atari5200",    TGT_ATARI5200    },
@@ -217,6 +218,7 @@ static const TargetProperties PropertyTable[TGT_COUNT] = {
     { "c65",            CPU_4510,       BINFMT_BINARY,      CTPET   },
     { "cx16",           CPU_65C02,      BINFMT_BINARY,      CTPET   },
     { "my65816",        CPU_65816,      BINFMT_BINARY,      CTNone  },
+    { "apple2gs",       CPU_65816,      BINFMT_BINARY,      CTNone  },
 };
 
 /* Target system */

@@ -17,6 +17,7 @@ GEOS = geos-apple \
 
 TARGETS = apple2       \
           apple2enh    \
+          apple2gs     \
           atari        \
           atarixl      \
           atari2600    \
@@ -185,6 +186,13 @@ SRCDIRS += common   \
            serial   \
            tgi      \
            zlib
+
+ifeq ($(TARGET),apple2gs)
+  # The 65816 apple2gs target carries its own minimal library in
+  # libsrc/apple2gs; the generic 6502 machine/common/conio/runtime sources
+  # do not assemble or make sense for it, so drop them again.
+  SRCDIRS := $(SRCDIR)
+endif
 
 vpath %.s $(SRCDIRS)
 vpath %.c $(SRCDIRS)

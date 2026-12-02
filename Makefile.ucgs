@@ -1,0 +1,37 @@
+# Scoped build for the uC-GS 65816 targets.
+#
+# Builds only the host tools needed to compile, assemble, link and inspect
+# `apple2gs` (and later `ucgs`) programs, plus the 65816 target libraries.
+# It never builds the other machine libraries (the upstream `all` target
+# fails in libwrk/atari/w2cas.s anyway; that is out of scope).
+#
+#   make -f Makefile.ucgs tools        # common + assembler/compiler/linker + library tools
+#   make -f Makefile.ucgs lib          # lib/apple2gs.lib
+#   make -f Makefile.ucgs all          # both
+#   make -f Makefile.ucgs clean-lib    # drop libwrk/lib objects of 65816 targets only
+#
+# Tools land in bin/, libraries in lib/. The uC-GS harness invokes these
+# directly (../cc65-65816/bin/{cc65,ca65,ld65,ar65}).
+
+SHELL := /bin/sh
+MAKEFLAGS += --no-print-directory
+
+# 65816 machine libraries maintained in this tree.
+LIB_TARGETS := apple2gs
+
+# Tools built into bin/, from the per-program phony targets of src/Makefile.
+# od65/sim65/sp65/cl65/grc65/chrcvt65 are not needed for the 65816 targets.
+TOOL_PROGS := ca65 cc65 ld65 ar65 co65 da65
+
+.PHONY: all tools lib clean-lib
+
+all: tools lib
+
+tools:
+	@$(MAKE) -C src $(TOOL_PROGS)
+
+lib: tools
+	@for t in $(LIB_TARGETS); do $(MAKE) -C libsrc $$t || exit 1; done
+
+clean-lib:
+	@for t in $(LIB_TARGETS); do rm -rf libwrk/$$t lib/$$t.lib; done
