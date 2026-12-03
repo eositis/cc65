@@ -318,6 +318,9 @@ static void TrackLoads (LoadInfo* LI, CodeEntry* E, int I)
             case OP65_TYA:      Src = &LI->Y; Tgt = &LI->A; break;
             case OP65_TSX:      ClearLoadRegInfo (&LI->X);  return;
             case OP65_TXS:                                  return;
+            case OP65816_TCS:                               return;
+            case OP65816_TSC:   ClearLoadRegInfo (&LI->A);  return;
+            case OP65816_XBA:   ClearLoadRegInfo (&LI->A);  return;
             default:            Internal ("Unknown XFR insn in TrackLoads");
         }
 

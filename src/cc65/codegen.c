@@ -708,7 +708,7 @@ void g_restore_regvars (int StackOffs, int RegOffs, unsigned Bytes)
 void g_getimmed (unsigned Flags, unsigned long Val, long Offs)
 /* Load a constant into the primary register */
 {
-    if (CPU_65816 == CPU_65816) {
+    if (CPU == CPU_65816) {
 
         if ((Flags & CF_CONST) != 0) {
             /* numeric constant */
@@ -726,15 +726,20 @@ void g_getimmed (unsigned Flags, unsigned long Val, long Offs)
                     break;
                 case CF_LONG:
                     AddCodeLine("ldx #$%04x", (uint16_t)(Val >> 16));
-                    AddCodeLine("lda #$%04x", (uint16_t)(Val & 0xFF));
+                    AddCodeLine("lda #$%04x", (uint16_t)(Val & 0xFFFF));
                     break;
                 default:
                     typeerror (Flags);
                     break;
             }
         } else {
-            /* label */
+            /* label: all stage A addresses live in bank $00, so the high
+            ** word of a long label address is always zero.
+            */
             const char *label = GetLabelName(Flags, Val, Offs);
+            if ((Flags & CF_TYPEMASK) == CF_LONG) {
+                AddCodeLine("ldx #$0000");
+            }
             AddCodeLine("lda #%s", label);
         }
 
@@ -1123,7 +1128,16 @@ void g_leasp (int Offs)
 /* Fetch the address of the specified symbol into the primary register */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The frame is the hardware stack, so the address is S relative.
+        ** The slot for Offs is addressed by the compiler as
+        ** (Offs - StackPtr + 1),s, which is the same position in S.
+        */
+        Offs -= StackPtr;
+        AddCodeLine ("tsx");
+        AddCodeLine ("txa");
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned short) (Offs + 1));
+        return;
     }
 
     unsigned char Lo, Hi;
@@ -1193,7 +1207,9 @@ void g_leavariadic (int Offs)
 */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The parser rejects variadic functions on this target */
+        Internal ("Variadic functions are not supported on this target");
+        return;
     }
 
     unsigned ArgSizeOffs;
@@ -1398,21 +1414,32 @@ void g_putind (unsigned Flags, unsigned Offs)
 */
 {
     if (CPU == CPU_65816) {
+        /* The pointer sits in the two bytes at the top of the hardware
+        ** stack, so ($1,s),y addresses target + y. All stores are byte
+        ** stores of the low byte of A; xba rotates the wanted byte down.
+        */
         AddCodeLine("ldy #$%04x", Offs);
         switch (Flags & CF_TYPEMASK) {
             case CF_CHAR:
-                assert(0);
+                AddCodeLine("sta ($1,s),y");
                 break;
             case CF_INT:
+                AddCodeLine("sta ($1,s),y");
+                AddCodeLine("iny");
+                AddCodeLine("xba");
                 AddCodeLine("sta ($1,s),y");
                 break;
             case CF_LONG:
                 AddCodeLine("sta ($1,s),y");
                 AddCodeLine("iny");
-                AddCodeLine("pha");
+                AddCodeLine("xba");
+                AddCodeLine("sta ($1,s),y");
+                AddCodeLine("iny");
                 AddCodeLine("txa");
-                AddCodeLine("sta ($3,s),y");
-                AddCodeLine("pla");
+                AddCodeLine("sta ($1,s),y");
+                AddCodeLine("iny");
+                AddCodeLine("xba");
+                AddCodeLine("sta ($1,s),y");
                 break;
             default:
                 typeerror(Flags);
@@ -1500,7 +1527,50 @@ void g_toslong (unsigned flags)
 /* Make sure, the value on TOS is a long. Convert if necessary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The value on TOS is a 16 bit word at $1,s. Push one more word
+        ** with the sign/zero extension; the long then occupies the four
+        ** bytes $1,s up to $4,s with its low word first.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if ((flags & CF_UNSIGNED) != 0) {
+                    /* Push the zero extension first, so it ends up in the
+                    ** high word of the long.
+                    */
+                    AddCodeLine ("lda #$0000");
+                    AddCodeLine ("pha");
+                } else {
+                    /* Build the sign extension: C gets bit 15 of the
+                    ** word, SBC maps it onto $FFFF/$0000.
+                    */
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("asl a");
+                    AddCodeLine ("lda #$0000");
+                    AddCodeLine ("sbc #$0000");
+                    AddCodeLine ("eor #$FFFF");
+                    AddCodeLine ("pha");
+                }
+                /* Push the low word on top of the extension word. The
+                ** long then has its low word at $1,s and high word at
+                ** $3,s; load both into the primary register.
+                */
+                AddCodeLine ("lda $3,s");
+                AddCodeLine ("pha");
+                AddCodeLine ("lda $3,s");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $1,s");
+                push (CF_INT);
+                break;
+
+            case CF_LONG:
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
     }
 
     switch (flags & CF_TYPEMASK) {
@@ -1529,7 +1599,25 @@ void g_tosint (unsigned flags)
 /* Make sure, the value on TOS is an int. Convert if necessary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Drop the high word of the long on TOS and hand the low word
+        ** to the primary register.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                break;
+
+            case CF_LONG:
+                AddCodeLine ("lda $1,s");
+                AddCodeLine ("ply");
+                pop (CF_INT);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
     }
 
     switch (flags & CF_TYPEMASK) {
@@ -1554,11 +1642,15 @@ static void g_regchar (unsigned Flags)
 /* Make sure, the value in the primary register is in the range of char. Truncate if necessary */
 {
     if (CPU == CPU_65816) {
-        AddCodeLine("and #$00FF"); /* set upper 8 bits to zero */
+        unsigned int l = GetLocalLabel();
+        AddCodeLine("and #$00FF"); /* truncate to the char value */
         if ((Flags & CF_UNSIGNED) == 0) {
-            unsigned int l = GetLocalLabel();
-            AddCodeLine("bpl %s", LocalLabelName (l));
-            AddCodeLine("eor #$FF00"); /* sign extend if necessary */
+            /* Values >= 0x80 are negative chars: subtract 256. C is set
+            ** by the compare, so the subtract needs no extra adjust.
+            */
+            AddCodeLine("cmp #$0080");
+            AddCodeLine("bcc %s", LocalLabelName (l));
+            AddCodeLine("sbc #$0100");
             g_defcodelabel(l);
         }
 
@@ -1608,7 +1700,46 @@ void g_reglong (unsigned Flags)
 /* Make sure, the value in the primary register a long. Convert if necessary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* A holds the low word and stays untouched; X receives the
+        ** sign/zero extension into the high word.
+        */
+        switch (Flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if ((Flags & CF_FORCECHAR) != 0) {
+                    if ((Flags & CF_UNSIGNED) == 0) {
+                        /* Normalize the char first, the extension test
+                        ** below works on bit 15 of the normalized value.
+                        */
+                        g_regchar (Flags);
+                    }
+                }
+                /* FALL THROUGH */
+
+            case CF_INT:
+                if (Flags & CF_UNSIGNED) {
+                    AddCodeLine ("ldx #$0000");
+                } else {
+                    /* BIT #imm sets Z from A AND imm without touching A:
+                    ** branch when bit 15 is clear. (BIT takes N from the
+                    ** immediate, so BPL/BMI cannot be used after it.)
+                    */
+                    unsigned L = GetLocalLabel ();
+                    AddCodeLine ("ldx #$0000");
+                    AddCodeLine ("bit #$8000");
+                    AddCodeLine ("beq %s", LocalLabelName (L));
+                    AddCodeLine ("ldx #$FFFF");
+                    g_defcodelabel (L);
+                }
+                break;
+
+            case CF_LONG:
+                break;
+
+            default:
+                typeerror (Flags);
+        }
+        return;
     }
 
     switch (Flags & CF_TYPEMASK) {
@@ -1764,7 +1895,153 @@ void g_scale (unsigned flags, long val)
 */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The primary is A = low word, X = high word for long, A only for
+        ** int. Positive val scales up (multiply), negative val scales down
+        ** (divide, only exact powers of two are supported).
+        */
+        if (val > 1L) {
+
+            if ((val & (val - 1)) == 0) {
+
+                /* Multiply by a power of two: shift left */
+                unsigned Shifts = 0;
+                long v = val;
+                while ((v >>= 1) != 0) {
+                    ++Shifts;
+                }
+                if ((flags & CF_TYPEMASK) == CF_LONG) {
+                    while (Shifts--) {
+                        AddCodeLine ("asl a");
+                        AddCodeLine ("rol x");
+                    }
+                } else {
+                    while (Shifts--) {
+                        AddCodeLine ("asl a");
+                    }
+                }
+
+            } else if ((flags & CF_TYPEMASK) == CF_LONG) {
+
+                /* Multiply by an arbitrary small constant: push the value
+                ** and add it val times. The result width wraps like the
+                ** C operation does.
+                */
+                unsigned L = GetLocalLabel ();
+                AddCodeLine ("phx");
+                AddCodeLine ("pha");
+                AddCodeLine ("lda #$0000");
+                AddCodeLine ("tax");
+                AddCodeLine ("ldy #$%02X", (unsigned) (val - 1));
+                g_defcodelabel (L);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $1,s");
+                AddCodeLine ("pha");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc $3,s");
+                AddCodeLine ("tax");
+                AddCodeLine ("pla");
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (L));
+                AddCodeLine ("ply");
+                AddCodeLine ("ply");
+
+            } else {
+
+                /* Same for int sized values, one stack word */
+                unsigned L = GetLocalLabel ();
+                AddCodeLine ("pha");
+                AddCodeLine ("lda #$0000");
+                AddCodeLine ("ldy #$%02X", (unsigned) (val - 1));
+                g_defcodelabel (L);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $1,s");
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (L));
+                AddCodeLine ("ply");
+            }
+
+        } else if (val < -1L) {
+
+            /* Scale down: division by shifting right. Only exact powers
+            ** of two are possible from type sizes here.
+            */
+            if ((val & (val - 1)) != 0) {
+                Error ("Scaling pointer arithmetic by %ld is not supported "
+                       "on this target", val);
+                return;
+            }
+
+            unsigned Shifts = 0;
+            long v = -val;
+            while ((v >>= 1) != 0) {
+                ++Shifts;
+            }
+            unsigned Signed = ((flags & CF_UNSIGNED) == 0);
+
+            if ((flags & CF_TYPEMASK) == CF_LONG) {
+                unsigned L = GetLocalLabel ();
+                if (Signed) {
+                    /* Sign extension mask for the high word, kept in the
+                    ** direct page scratch slot.
+                    */
+                    AddCodeLine ("pha");
+                    AddCodeLine ("lda #$0000");
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("bit #$8000");
+                    AddCodeLine ("beq %s", LocalLabelName (L));
+                    AddCodeLine ("lda #$8000");
+                    AddCodeLine ("sta $00E2");
+                    g_defcodelabel (L);
+                    AddCodeLine ("pla");
+                }
+                L = GetLocalLabel ();
+                AddCodeLine ("ldy #$%02X", Shifts - 1);
+                g_defcodelabel (L);
+                AddCodeLine ("lsr x");
+                if (Signed) {
+                    AddCodeLine ("txa");
+                    AddCodeLine ("ora $00E2");
+                    AddCodeLine ("tax");
+                }
+                AddCodeLine ("ror a");
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (L));
+
+            } else if (Signed) {
+                /* Sign extension mask for the word, kept in the direct
+                ** page scratch slot. The value itself is staged in $00E4
+                ** so that BIT can test it before it is reloaded.
+                */
+                unsigned L = GetLocalLabel ();
+                unsigned L2 = GetLocalLabel ();
+                AddCodeLine ("sta $00E4");
+                AddCodeLine ("bit #$8000");
+                AddCodeLine ("beq %s", LocalLabelName (L));
+                AddCodeLine ("lda #$8000");
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("jmp %s", LocalLabelName (L2));
+                g_defcodelabel (L);
+                AddCodeLine ("lda #$0000");
+                AddCodeLine ("sta $00E2");
+                g_defcodelabel (L2);
+                AddCodeLine ("lda $00E4");
+                L = GetLocalLabel ();
+                AddCodeLine ("ldy #$%02X", Shifts - 1);
+                g_defcodelabel (L);
+                AddCodeLine ("lsr a");
+                AddCodeLine ("ora $00E2");
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (L));
+
+            } else {
+                while (Shifts--) {
+                    AddCodeLine ("lsr a");
+                }
+            }
+
+        }
+        return;
     }
 
     int p2;
@@ -1882,15 +2159,40 @@ void g_scale (unsigned flags, long val)
 void g_addlocal (unsigned flags, int offs)
 /* Add a local variable to ax */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
-    unsigned L;
-
     /* Correct the offset and check it */
     offs -= StackPtr;
     CheckLocalOffs (offs);
+
+    if (CPU == CPU_65816) {
+        /* Local slots live on the hardware stack at (offs + 1),s. All
+        ** char slots are two bytes wide and already sign/zero extended,
+        ** so char and int add the same way.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $%02X,s", offs + 1);
+                break;
+
+            case CF_LONG:
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $%02X,s", offs + 1);
+                AddCodeLine ("pha");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc $%02X,s", offs + 3);
+                AddCodeLine ("tax");
+                AddCodeLine ("pla");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
+    unsigned L;
 
     switch (flags & CF_TYPEMASK) {
 
@@ -1934,14 +2236,36 @@ void g_addlocal (unsigned flags, int offs)
 void g_addstatic (unsigned flags, uintptr_t label, long offs)
 /* Add a static variable to ax */
 {
+    /* Create the correct label name */
+    const char* lbuf = GetLabelName (flags, label, offs);
+
     if (CPU == CPU_65816) {
-        assert(0);
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                AddCodeLine ("clc");
+                AddCodeLine ("adc %s", lbuf);
+                break;
+
+            case CF_LONG:
+                AddCodeLine ("clc");
+                AddCodeLine ("adc %s", lbuf);
+                AddCodeLine ("pha");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc %s+2", lbuf);
+                AddCodeLine ("tax");
+                AddCodeLine ("pla");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
     }
 
     unsigned L;
-
-    /* Create the correct label name */
-    const char* lbuf = GetLabelName (flags, label, offs);
 
     switch (flags & CF_TYPEMASK) {
 
@@ -1989,12 +2313,80 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
                     unsigned long val)
 /* Emit += for a static variable */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* Create the correct label name */
     const char* lbuf = GetLabelName (flags, label, offs);
+
+    if (CPU == CPU_65816) {
+
+        if ((flags & CF_CONST) != 0) {
+            /* Constant right hand side */
+            switch (flags & CF_TYPEMASK) {
+
+                case CF_CHAR:
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    g_regchar (flags);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_INT:
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_LONG:
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    AddCodeLine ("sta %s", lbuf);
+                    AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("adc %s+2", lbuf);
+                    AddCodeLine ("sta %s+2", lbuf);
+                    AddCodeLine ("ldx %s+2", lbuf);
+                    AddCodeLine ("lda %s", lbuf);
+                    break;
+
+                default:
+                    typeerror (flags);
+            }
+
+        } else {
+            /* The addend is in the primary register */
+            switch (flags & CF_TYPEMASK) {
+
+                case CF_CHAR:
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    g_regchar (flags);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_INT:
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_LONG:
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc %s", lbuf);
+                    AddCodeLine ("sta %s", lbuf);
+                    AddCodeLine ("txa");
+                    AddCodeLine ("adc %s+2", lbuf);
+                    AddCodeLine ("sta %s+2", lbuf);
+                    AddCodeLine ("ldx %s+2", lbuf);
+                    AddCodeLine ("lda %s", lbuf);
+                    break;
+
+                default:
+                    typeerror (flags);
+            }
+        }
+        return;
+    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -2111,11 +2503,24 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
     switch (flags & CF_TYPEMASK) {
 
         case CF_CHAR:
-            if (flags & CF_FORCECHAR) {
-                if (CPU == CPU_65816) {
-                    assert(0);
+            if (CPU == CPU_65816) {
+                /* Char locals live in two byte slots holding the full
+                ** extended value. Add at 16 bit, then normalize back to
+                ** the char range and store.
+                */
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc $%02X,s", Offs + 1);
+                } else {
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc $%02X,s", Offs + 1);
                 }
-
+                g_regchar (flags);
+                AddCodeLine ("sta $%02X,s", Offs + 1);
+                break;
+            }
+            if (flags & CF_FORCECHAR) {
                 AddCodeLine ("ldy #$%02X", Offs);
                 AddCodeLine ("ldx #$00");
                 if (flags & CF_CONST) {
@@ -2174,7 +2579,17 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
 
         case CF_LONG:
             if (CPU == CPU_65816) {
-                assert(0);
+                if (flags & CF_CONST) {
+                    g_getimmed (flags, val, 0);
+                }
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $%02X,s", Offs + 1);
+                AddCodeLine ("sta $%02X,s", Offs + 1);
+                AddCodeLine ("txa");
+                AddCodeLine ("adc $%02X,s", Offs + 3);
+                AddCodeLine ("sta $%02X,s", Offs + 3);
+                AddCodeLine ("ldx $%02X,s", Offs + 3);
+                AddCodeLine ("lda $%02X,s", Offs + 1);
                 break;
             }
 
@@ -2195,15 +2610,113 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
 void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
 /* Emit += for the location with address in ax */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* If the offset is too large for a byte register, add the high byte
     ** of the offset to the primary. Beware: We need a special correction
     ** if the offset in the low byte will overflow in the operation.
     */
     offs = MakeByteOffs (flags, offs);
+
+    if (CPU == CPU_65816) {
+        /* Reached only from ++/--, so the primary holds the address and
+        ** the increment is a constant. Save the address on the stack: it
+        ** is then reachable as a word at $1,s, and the pushes inside this
+        ** function stay balanced.
+        */
+        AddCodeLine ("pha");
+        push (CF_PTR);
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                if ((flags & CF_UNSIGNED) == 0) {
+                    /* The loaded byte is a signed char value */
+                    unsigned L = GetLocalLabel ();
+                    AddCodeLine ("cmp #$0080");
+                    AddCodeLine ("bcc %s", LocalLabelName (L));
+                    AddCodeLine ("sbc #$0100");
+                    g_defcodelabel (L);
+                }
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $00E2");
+                g_regchar (flags);
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags, val, 0);
+                }
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("sta $00E4");
+                AddCodeLine ("iny");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E4");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags, val, 0);
+                }
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("stx $00E4");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E6");
+                AddCodeLine ("sta $00E8");
+                AddCodeLine ("iny");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E6");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $00E8");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $00E2");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc $00E4");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $00E6");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("txa");
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        AddCodeLine ("ply");
+        pop (CF_PTR);
+        return;
+    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -2239,12 +2752,90 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
                     unsigned long val)
 /* Emit -= for a static variable */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* Create the correct label name */
     const char* lbuf = GetLabelName (flags, label, offs);
+
+    if (CPU == CPU_65816) {
+
+        if ((flags & CF_CONST) != 0) {
+
+            switch (flags & CF_TYPEMASK) {
+
+                case CF_CHAR:
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    g_regchar (flags);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_INT:
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_LONG:
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda %s+2", lbuf);
+                    AddCodeLine ("sbc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("sta %s+2", lbuf);
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $00E2");
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                default:
+                    typeerror (flags);
+            }
+
+        } else {
+            /* The subtrahend is in the primary register */
+
+            switch (flags & CF_TYPEMASK) {
+
+                case CF_CHAR:
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    g_regchar (flags);
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_INT:
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                case CF_LONG:
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("stx $00E4");
+                    AddCodeLine ("lda %s", lbuf);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("lda %s+2", lbuf);
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("sta %s+2", lbuf);
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $00E6");
+                    AddCodeLine ("sta %s", lbuf);
+                    break;
+
+                default:
+                    typeerror (flags);
+            }
+        }
+        return;
+    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -2342,13 +2933,78 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
 void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
 /* Emit -= for a local variable */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* Calculate the true offset, check it, load it into Y */
     Offs -= StackPtr;
     CheckLocalOffs (Offs);
+
+    if (CPU == CPU_65816) {
+        /* Object slots are wide (char slots hold the extended value), so
+        ** subtract at object width and normalize chars afterwards.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                }
+                g_regchar (flags);
+                AddCodeLine ("sta $%02X,s", Offs + 1);
+                break;
+
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                }
+                AddCodeLine ("sta $%02X,s", Offs + 1);
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $%02X,s", Offs + 3);
+                    AddCodeLine ("sbc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("sta $%02X,s", Offs + 3);
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $00E2");
+                    AddCodeLine ("sta $%02X,s", Offs + 1);
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("stx $00E4");
+                    AddCodeLine ("lda $%02X,s", Offs + 1);
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("lda $%02X,s", Offs + 3);
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("sta $%02X,s", Offs + 3);
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $00E6");
+                    AddCodeLine ("sta $%02X,s", Offs + 1);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -2403,15 +3059,113 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
 void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
 /* Emit -= for the location with address in ax */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* If the offset is too large for a byte register, add the high byte
     ** of the offset to the primary. Beware: We need a special correction
     ** if the offset in the low byte will overflow in the operation.
     */
     offs = MakeByteOffs (flags, offs);
+
+    if (CPU == CPU_65816) {
+        /* Reached only from ++/--, so the primary holds the address and
+        ** the decrement is a constant. Save the address on the stack: it
+        ** is then reachable as a word at $1,s, and the pushes inside this
+        ** function stay balanced.
+        */
+        AddCodeLine ("pha");
+        push (CF_PTR);
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                if ((flags & CF_UNSIGNED) == 0) {
+                    /* The loaded byte is a signed char value */
+                    unsigned L = GetLocalLabel ();
+                    AddCodeLine ("cmp #$0080");
+                    AddCodeLine ("bcc %s", LocalLabelName (L));
+                    AddCodeLine ("sbc #$0100");
+                    g_defcodelabel (L);
+                }
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $00E2");
+                g_regchar (flags);
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags, val, 0);
+                }
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("sta $00E4");
+                AddCodeLine ("iny");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E4");
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $00E2");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags, val, 0);
+                }
+                AddCodeLine ("sta $00E2");
+                AddCodeLine ("stx $00E4");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E6");
+                AddCodeLine ("sta $00E8");
+                AddCodeLine ("iny");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("sta $00E6");
+                AddCodeLine ("lda ($1,s),y");
+                AddCodeLine ("xba");
+                AddCodeLine ("ora $00E6");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $00E8");
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $00E2");
+                AddCodeLine ("sta $00E8");
+                AddCodeLine ("txa");
+                AddCodeLine ("sbc $00E4");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $00E8");
+                AddCodeLine ("ldy #$%02X", offs);
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("txa");
+                AddCodeLine ("sta ($1,s),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("xba");
+                AddCodeLine ("sta ($1,s),y");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        AddCodeLine ("ply");
+        pop (CF_PTR);
+        return;
+    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -2453,7 +3207,18 @@ void g_addaddr_local (unsigned flags attribute ((unused)), int offs)
 /* Add the address of a local variable to ax */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* The address of a slot is the hardware stack pointer plus the
+        ** distance to the slot (one past the saved flags byte).
+        */
+        offs -= StackPtr;
+        CheckLocalOffs (offs);
+        AddCodeLine ("sta $00E2");
+        AddCodeLine ("tsx");
+        AddCodeLine ("txa");
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned short) (offs + 1));
+        AddCodeLine ("adc $00E2");
+        return;
     }
 
     unsigned L = 0;
@@ -3157,23 +3922,58 @@ void g_add (unsigned flags, unsigned long val)
 /* Primary = TOS + Primary */
 {
     if (CPU == CPU_65816) {
-        if (flags & CF_CONST) {
-            /* load constant into pimary */
-            g_getimmed(flags, val, 0);
+        /* NOTE: with CF_CONST the lhs is still in the primary register and
+        ** val holds the rhs; without CF_CONST the lhs sits on the stack and
+        ** the rhs is in the primary register.
+        */
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            /* Char arithmetic is done 16-bit and normalized afterwards */
+            if (flags & CF_CONST) {
+                AddCodeLine("clc");
+                AddCodeLine("adc #$%04X", (unsigned short) val);
+            } else {
+                AddCodeLine("clc");
+                AddCodeLine("adc $1,s");
+                AddCodeLine("ply");              /* cleanup stack */
+                pop(CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
         }
 
         switch (flags & CF_TYPEMASK) {
-            case CF_CHAR:
-                assert(0);
-                break;
             case CF_INT:
-                AddCodeLine("clc");
-                AddCodeLine("adc $1,s");
-                AddCodeLine("ply"); /* cleanup stack */
-                pop(CF_INT);
+                if (flags & CF_CONST) {
+                    AddCodeLine("clc");
+                    AddCodeLine("adc #$%04X", (unsigned short) val);
+                } else {
+                    AddCodeLine("clc");
+                    AddCodeLine("adc $1,s");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    pop(CF_INT);
+                }
                 break;
             case CF_LONG:
-                assert(0);
+                if (flags & CF_CONST) {
+                    AddCodeLine("clc");
+                    AddCodeLine("adc #$%04X", (unsigned short) val);
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("adc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                } else {
+                    AddCodeLine("clc");
+                    AddCodeLine("adc $1,s");     /* TOS low word */
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("adc $3,s");     /* TOS high word */
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    AddCodeLine("ply");
+                    pop(CF_LONG);
+                }
                 break;
             default:
                 typeerror(flags);
@@ -3200,23 +4000,77 @@ void g_sub (unsigned flags, unsigned long val)
 /* Primary = TOS - Primary */
 {
     if (CPU == CPU_65816) {
-        if (flags & CF_CONST) {
-            /* load constant into pimary */
-            g_getimmed(flags, val, 0);
+        /* NOTE: with CF_CONST the lhs is still in the primary register and
+        ** val holds the rhs; without CF_CONST the lhs sits on the stack and
+        ** the rhs is in the primary register. In both cases the result is
+        ** lhs - rhs.
+        */
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            /* Char arithmetic is done 16-bit and normalized afterwards */
+            if (flags & CF_CONST) {
+                AddCodeLine("sec");
+                AddCodeLine("sbc #$%04X", (unsigned short) val);
+            } else {
+                /* TOS - primary = ~primary + TOS + 1 */
+                AddCodeLine("eor #$FFFF");
+                AddCodeLine("clc");
+                AddCodeLine("adc $1,s");
+                AddCodeLine("ply");              /* cleanup stack */
+                AddCodeLine("clc");
+                AddCodeLine("adc #$0001");
+                pop(CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
         }
 
         switch (flags & CF_TYPEMASK) {
-            case CF_CHAR:
-                assert(0);
-                break;
             case CF_INT:
-                AddCodeLine("sec");
-                AddCodeLine("sbc $1,s");
-                AddCodeLine("ply"); /* cleanup stack */
-                pop(CF_INT);
+                if (flags & CF_CONST) {
+                    AddCodeLine("sec");
+                    AddCodeLine("sbc #$%04X", (unsigned short) val);
+                } else {
+                    /* TOS - primary = ~primary + TOS + 1 */
+                    AddCodeLine("eor #$FFFF");
+                    AddCodeLine("clc");
+                    AddCodeLine("adc $1,s");
+                    AddCodeLine("clc");
+                    AddCodeLine("adc #$0001");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    pop(CF_INT);
+                }
                 break;
             case CF_LONG:
-                assert(0);
+                if (flags & CF_CONST) {
+                    AddCodeLine("sec");
+                    AddCodeLine("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("sbc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                } else {
+                    /* Negate primary (~+1), then add TOS */
+                    AddCodeLine("eor #$FFFF");
+                    AddCodeLine("clc");
+                    AddCodeLine("adc #$0001");
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("eor #$FFFF");
+                    AddCodeLine("adc #$0000");
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("clc");
+                    AddCodeLine("adc $1,s");     /* TOS low word */
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("adc $3,s");     /* TOS high word */
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    AddCodeLine("ply");
+                    pop(CF_LONG);
+                }
                 break;
             default:
                 typeerror(flags);
@@ -3258,7 +4112,62 @@ void g_mul (unsigned flags, unsigned long val)
 /* Primary = TOS * Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Multiply by a shift and add loop in a library subroutine. The
+        ** truncated low word of the product only depends on the low bits
+        ** of the operands, so signed and unsigned operands use the same
+        ** routines.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    /* The left hand side is in the primary register while
+                    ** the push was removed. Multiplication is commutative:
+                    ** push the left hand side and multiply the constant by
+                    ** it; the subroutine finds the pushed value on its own
+                    ** stack frame at $3,s.
+                    */
+                    AddCodeLine ("pha");
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __mul16");
+                    AddCodeLine ("ply");           /* discard the left hand side */
+                } else {
+                    /* The left hand side sits on the stack below the return
+                    ** address, the right hand side is in A.
+                    */
+                    AddCodeLine ("jsr __mul16");
+                    AddCodeLine ("ply");           /* discard the left hand side */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    /* Same trick as above for longs: push high word first,
+                    ** so the low word ends up at $1,s; then load the
+                    ** constant as the right hand side.
+                    */
+                    AddCodeLine ("phx");
+                    AddCodeLine ("pha");
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __mul32");
+                    AddCodeLine ("ply");           /* discard the left hand side */
+                    AddCodeLine ("ply");
+                } else {
+                    AddCodeLine ("jsr __mul32");
+                    AddCodeLine ("ply");           /* discard the left hand side */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     static const char* const ops[4] = {
@@ -3427,10 +4336,19 @@ void g_or (unsigned flags, unsigned long val)
 /* Primary = TOS | Primary */
 {
     if (CPU == CPU_65816) {
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            if (flags & CF_CONST) {
+                AddCodeLine("ora #$%04x", (uint16_t)(val & 0xffff));
+            } else {
+                AddCodeLine("ora $1,s");
+                AddCodeLine("ply");              /* cleanup stack */
+                pop(CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
+        }
+
         switch (flags & CF_TYPEMASK) {
-            case CF_CHAR:
-                assert(0);
-                break;
             case CF_INT:
                 if (flags & CF_CONST) {
                     AddCodeLine("ora #$%04x", (uint16_t)(val & 0xffff));
@@ -3443,7 +4361,24 @@ void g_or (unsigned flags, unsigned long val)
                 }
                 break;
             case CF_LONG:
-                assert(0);
+                if (flags & CF_CONST) {
+                    AddCodeLine("ora #$%04x", (uint16_t)(val & 0xffff));
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("ora #$%04x", (uint16_t)(val >> 16));
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                } else {
+                    AddCodeLine("ora $1,s");     /* TOS low word */
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("ora $3,s");     /* TOS high word */
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    AddCodeLine("ply");
+                    pop(CF_LONG);
+                }
                 break;
             default:
                 typeerror(flags);
@@ -3523,7 +4458,54 @@ void g_xor (unsigned flags, unsigned long val)
 /* Primary = TOS ^ Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            if (flags & CF_CONST) {
+                AddCodeLine("eor #$%04x", (uint16_t)(val & 0xffff));
+            } else {
+                AddCodeLine("eor $1,s");
+                AddCodeLine("ply");              /* cleanup stack */
+                pop(CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
+        }
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    AddCodeLine("eor #$%04x", (uint16_t)(val & 0xffff));
+                } else {
+                    AddCodeLine("eor $1,s");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    pop(CF_INT);
+                }
+                break;
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine("eor #$%04x", (uint16_t)(val & 0xffff));
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("eor #$%04x", (uint16_t)(val >> 16));
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                } else {
+                    AddCodeLine("eor $1,s");     /* TOS low word */
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("eor $3,s");     /* TOS high word */
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    AddCodeLine("ply");
+                    pop(CF_LONG);
+                }
+                break;
+            default:
+                typeerror(flags);
+                break;
+        }
+
+        return;
     }
 
     static const char* const ops[4] = {
@@ -3595,10 +4577,19 @@ void g_and (unsigned Flags, unsigned long Val)
 /* Primary = TOS & Primary */
 {
     if (CPU == CPU_65816) {
+        if ((Flags & CF_TYPEMASK) == CF_CHAR) {
+            if (Flags & CF_CONST) {
+                AddCodeLine("and #$%04x", (uint16_t)Val);
+            } else {
+                AddCodeLine("and $1,s");
+                AddCodeLine("ply");              /* cleanup stack */
+                pop(CF_CHAR);
+            }
+            g_regchar (Flags);
+            return;
+        }
+
         switch (Flags & CF_TYPEMASK) {
-            case CF_CHAR:
-                assert(0);
-                break;
             case CF_INT:
                 if (Flags & CF_CONST) {
                     AddCodeLine("and #$%04x", (uint16_t)Val);
@@ -3610,7 +4601,24 @@ void g_and (unsigned Flags, unsigned long Val)
                 }
                 break;
             case CF_LONG:
-                assert(0);
+                if (Flags & CF_CONST) {
+                    AddCodeLine("and #$%04x", (uint16_t)Val);
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("and #$%04x", (uint16_t)(Val >> 16));
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                } else {
+                    AddCodeLine("and $1,s");     /* TOS low word */
+                    AddCodeLine("pha");
+                    AddCodeLine("txa");
+                    AddCodeLine("and $3,s");     /* TOS high word */
+                    AddCodeLine("tax");
+                    AddCodeLine("pla");
+                    AddCodeLine("ply");          /* cleanup stack */
+                    AddCodeLine("ply");
+                    pop(CF_LONG);
+                }
                 break;
             default:
                 typeerror(Flags);
@@ -3951,7 +4959,33 @@ void g_neg (unsigned Flags)
 /* Primary = -Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Two's complement in the primary register */
+        switch (Flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                AddCodeLine("eor #$FFFF");
+                AddCodeLine("clc");
+                AddCodeLine("adc #$0001");
+                if ((Flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (Flags);
+                }
+                break;
+            case CF_LONG:
+                AddCodeLine("eor #$FFFF");
+                AddCodeLine("clc");
+                AddCodeLine("adc #$0001");
+                AddCodeLine("pha");
+                AddCodeLine("txa");
+                AddCodeLine("eor #$FFFF");
+                AddCodeLine("adc #$0000");
+                AddCodeLine("tax");
+                AddCodeLine("pla");
+                break;
+            default:
+                typeerror(Flags);
+                break;
+        }
+        return;
     }
 
     switch (Flags & CF_TYPEMASK) {
@@ -3984,7 +5018,40 @@ void g_bneg (unsigned flags)
 /* Primary = !Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        unsigned L = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                /* cmp sets carry on A <> 0 (A >= 1 unsigned) */
+                AddCodeLine ("cmp #$0001");
+                AddCodeLine ("bcs %s", LocalLabelName (L2));
+                AddCodeLine ("lda #$0001");
+                AddCodeLine ("jmp %s", LocalLabelName (L));
+                g_defcodelabel (L2);
+                AddCodeLine ("lda #$0000");
+                g_defcodelabel (L);
+                break;
+
+            case CF_LONG:
+                /* Test low or high word for zero using DP scratch */
+                AddCodeLine ("sta $00E4");
+                AddCodeLine ("txa");
+                AddCodeLine ("ora $00E4");
+                AddCodeLine ("bne %s", LocalLabelName (L2));
+                AddCodeLine ("lda #$0001");
+                AddCodeLine ("jmp %s", LocalLabelName (L));
+                g_defcodelabel (L2);
+                AddCodeLine ("lda #$0000");
+                g_defcodelabel (L);
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     switch (flags & CF_TYPEMASK) {
@@ -4015,7 +5082,9 @@ void g_com (unsigned Flags)
         switch(Flags & CF_TYPEMASK) {
             case CF_CHAR:
                 if (Flags & CF_FORCECHAR) {
-                    assert(0);
+                    AddCodeLine("eor #$FFFF");
+                    g_regchar (Flags);
+                    break;
                 }
                 /* fall-through */
             case CF_INT:
@@ -4075,7 +5144,9 @@ void g_inc (unsigned flags, unsigned long val)
         case CF_CHAR:
             if (flags & CF_FORCECHAR) {
                 if (CPU == CPU_65816) {
-                    assert(0);
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc #$%04X", (unsigned short) val);
+                    g_regchar (flags);
                     break;
                 }
 
@@ -4155,7 +5226,13 @@ void g_inc (unsigned flags, unsigned long val)
 
         case CF_LONG:
             if (CPU == CPU_65816) {
-                assert(0);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc #$%04X", (unsigned short) val);
+                AddCodeLine ("pha");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("tax");
+                AddCodeLine ("pla");
                 break;
             }
 
@@ -4178,10 +5255,6 @@ void g_inc (unsigned flags, unsigned long val)
 void g_dec (unsigned flags, unsigned long val)
 /* Decrement the primary register by a given number */
 {
-    if (CPU == CPU_65816) {
-        assert(0);
-    }
-
     /* Don't dec by zero */
     if (val == 0) {
         return;
@@ -4193,6 +5266,12 @@ void g_dec (unsigned flags, unsigned long val)
 
         case CF_CHAR:
             if (flags & CF_FORCECHAR) {
+                if (CPU == CPU_65816) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    g_regchar (flags);
+                    break;
+                }
                 if ((CPUIsets[CPU] & CPU_ISET_65SC02) != 0 && val <= 2) {
                     while (val--) {
                         AddCodeLine ("dea");
@@ -4206,6 +5285,11 @@ void g_dec (unsigned flags, unsigned long val)
             /* FALLTHROUGH */
 
         case CF_INT:
+            if (CPU == CPU_65816) {
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                break;
+            }
             if (IS_Get (&CodeSizeFactor) < 200) {
                 /* Use subroutines */
                 if (val <= 8) {
@@ -4255,6 +5339,16 @@ void g_dec (unsigned flags, unsigned long val)
             break;
 
         case CF_LONG:
+            if (CPU == CPU_65816) {
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                AddCodeLine ("pha");
+                AddCodeLine ("txa");
+                AddCodeLine ("sbc #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("tax");
+                AddCodeLine ("pla");
+                break;
+            }
             if (val <= 255) {
                 AddCodeLine ("ldy #$%02X", (unsigned char) val);
                 AddCodeLine ("jsr deceaxy");
@@ -4283,7 +5377,56 @@ void g_eq (unsigned flags, unsigned long val)
 /* Test for equal */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Result is an integer 0/1 in the primary register, with condition
+        ** codes valid for testing that value (ED_TestDone contract).
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                } else {
+                    AddCodeLine ("cmp $1,s");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                    AddCodeLine ("bne %s", LocalLabelName (L2));
+                    AddCodeLine ("txa");
+                    AddCodeLine ("cmp #$%04X", (unsigned short) (val >> 16));
+                } else {
+                    /* Xor both words, the combination is zero if equal */
+                    AddCodeLine ("eor $1,s");
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("eor $3,s");
+                    AddCodeLine ("ora $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+
+        /* Materialize the boolean result: Z set means equal */
+        AddCodeLine ("beq %s", LocalLabelName (L1));
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("jmp %s", LocalLabelName (L2));
+        g_defcodelabel (L1);
+        AddCodeLine ("lda #$0001");
+        g_defcodelabel (L2);
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4340,6 +5483,66 @@ void g_eq (unsigned flags, unsigned long val)
 void g_ne (unsigned flags, unsigned long val)
 /* Test for not equal */
 {
+    if (CPU == CPU_65816) {
+        /* Result is an integer 0/1 in the primary register, with condition
+        ** codes valid for testing that value (ED_TestDone contract).
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                } else {
+                    AddCodeLine ("cmp $1,s");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                /* Materialize: Z clear means not equal */
+                AddCodeLine ("bne %s", LocalLabelName (L1));
+                AddCodeLine ("lda #$0000");
+                AddCodeLine ("jmp %s", LocalLabelName (L2));
+                g_defcodelabel (L1);
+                AddCodeLine ("lda #$0001");
+                g_defcodelabel (L2);
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                    AddCodeLine ("bne %s", LocalLabelName (L1));
+                    AddCodeLine ("txa");
+                    AddCodeLine ("cmp #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("bne %s", LocalLabelName (L1));
+                } else {
+                    /* Xor both words, the combination is nonzero if unequal */
+                    AddCodeLine ("eor $1,s");
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("eor $3,s");
+                    AddCodeLine ("ora $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                    AddCodeLine ("bne %s", LocalLabelName (L1));
+                }
+                /* Materialize the boolean result */
+                AddCodeLine ("lda #$0000");
+                AddCodeLine ("jmp %s", LocalLabelName (L2));
+                g_defcodelabel (L1);
+                AddCodeLine ("lda #$0001");
+                g_defcodelabel (L2);
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
+    }
+
     static const char* const ops[4] = {
         "tosneax", "tosneax", "tosneeax", "tosneeax"
     };
@@ -4421,7 +5624,83 @@ void g_lt (unsigned flags, unsigned long val)
 /* Test for less than */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Set carry on greater or equal, signed compares invert the sign bit
+        ** of both operands to use the unsigned carry. Materialize 0/1.
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+        int signedcmp = (flags & CF_UNSIGNED) == 0;
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                        AddCodeLine ("cmp #$%04X", (unsigned short) (val ^ 0x8000));
+                    } else {
+                        AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                    }
+                } else {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $1,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc #$%04X",
+                                  (unsigned short) ((val >> 16) ^ (signedcmp? 0x8000 : 0)));
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E4");
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("lda $3,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+
+        /* Carry set means greater or equal: result is the opposite */
+        AddCodeLine ("bcs %s", LocalLabelName (L2));
+        AddCodeLine ("lda #$0001");
+        AddCodeLine ("jmp %s", LocalLabelName (L1));
+        g_defcodelabel (L2);
+        AddCodeLine ("lda #$0000");
+        g_defcodelabel (L1);
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4587,7 +5866,88 @@ void g_le (unsigned flags, unsigned long val)
 /* Test for less than or equal to */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Result is true when the difference is negative (carry clear after
+        ** the subtract chain) or zero. Signed compares invert the sign bit
+        ** of both operands to use the unsigned flags.
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+        int signedcmp = (flags & CF_UNSIGNED) == 0;
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("cmp #$%04X",
+                                  (unsigned short) (val ^ (signedcmp? 0x8000 : 0)));
+                } else {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $1,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc #$%04X",
+                                  (unsigned short) ((val >> 16) ^ (signedcmp? 0x8000 : 0)));
+                    AddCodeLine ("ora $00E6");     /* Combine both words for Z */
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E4");
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("lda $3,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("ora $00E6");     /* Combine both words for Z */
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+
+        /* Carry clear means less, carry set and zero means equal */
+        AddCodeLine ("bcc %s", LocalLabelName (L1));
+        AddCodeLine ("beq %s", LocalLabelName (L1));
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("jmp %s", LocalLabelName (L2));
+        g_defcodelabel (L1);
+        AddCodeLine ("lda #$0001");
+        g_defcodelabel (L2);
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4706,7 +6066,88 @@ void g_gt (unsigned flags, unsigned long val)
 /* Test for greater than */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Result is true when the difference is positive and not zero.
+        ** Signed compares invert the sign bit of both operands to use the
+        ** unsigned flags.
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+        int signedcmp = (flags & CF_UNSIGNED) == 0;
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("cmp #$%04X",
+                                  (unsigned short) (val ^ (signedcmp? 0x8000 : 0)));
+                } else {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $1,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc #$%04X",
+                                  (unsigned short) ((val >> 16) ^ (signedcmp? 0x8000 : 0)));
+                    AddCodeLine ("ora $00E6");     /* Combine both words for Z */
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E4");
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("sta $00E6");
+                    AddCodeLine ("lda $3,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("ora $00E6");     /* Combine both words for Z */
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+
+        /* Result is true when carry set (positive) and not zero */
+        AddCodeLine ("bcc %s", LocalLabelName (L2));
+        AddCodeLine ("beq %s", LocalLabelName (L2));
+        AddCodeLine ("lda #$0001");
+        AddCodeLine ("jmp %s", LocalLabelName (L1));
+        g_defcodelabel (L2);
+        AddCodeLine ("lda #$0000");
+        g_defcodelabel (L1);
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4841,7 +6282,83 @@ void g_ge (unsigned flags, unsigned long val)
 /* Test for greater than or equal to */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Set carry on greater or equal, signed compares invert the sign bit
+        ** of both operands to use the unsigned carry. Materialize 0/1.
+        */
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+        int signedcmp = (flags & CF_UNSIGNED) == 0;
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                        AddCodeLine ("cmp #$%04X", (unsigned short) (val ^ 0x8000));
+                    } else {
+                        AddCodeLine ("cmp #$%04X", (unsigned short) val);
+                    }
+                } else {
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $1,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc #$%04X",
+                                  (unsigned short) ((val >> 16) ^ (signedcmp? 0x8000 : 0)));
+                } else {
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("txa");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sta $00E4");
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $00E2");
+                    AddCodeLine ("lda $3,s");
+                    if (signedcmp) {
+                        AddCodeLine ("eor #$8000");
+                    }
+                    AddCodeLine ("sbc $00E4");
+                    AddCodeLine ("ply");           /* discard the lhs */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+
+        /* Carry set means greater or equal */
+        AddCodeLine ("bcs %s", LocalLabelName (L1));
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("jmp %s", LocalLabelName (L2));
+        g_defcodelabel (L1);
+        AddCodeLine ("lda #$0001");
+        g_defcodelabel (L2);
+        return;
     }
 
     static const char* const ops[4] = {
