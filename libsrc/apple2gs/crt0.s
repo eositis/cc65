@@ -62,10 +62,17 @@ Start:
         sta     $E0C036         ; stal: 24 bit addressing, 8 bit store
         rep     #$30
 
-        jsr     _main           ; int main (void); return value ignored
+        jsr     _main           ; int main (void); return value checked
 
+        sta     $03F2           ; failure id (low byte), parked above DONE
+        bne     Failed          ; so the 16 bit DONE store cannot erase it
         lda     #$00A5
         sta     $03F0           ; DONE mailbox: success
+        bra     Forever
+
+Failed:
+        lda     #$00EE
+        sta     $03F0           ; DONE mailbox: main returned nonzero
 
 Forever:
         bra     Forever         ; Park the CPU

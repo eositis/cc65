@@ -4278,7 +4278,60 @@ void g_div (unsigned flags, unsigned long val)
 /* Primary = TOS / Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Library subroutines implement division with truncation
+        ** towards zero. Power of two strength reduction is skipped on
+        ** purpose: an arithmetic shift rounds towards minus infinity
+        ** and would change the result for negative dividends.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    /* The dividend is in the primary register and the
+                    ** divisor is the constant: push the dividend, then
+                    ** load the divisor into A. The subroutine picks the
+                    ** dividend up from $3,s below its return address.
+                    */
+                    AddCodeLine ("pha");
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __div16");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                } else {
+                    /* The dividend sits on the stack below the return
+                    ** address, the divisor is in A.
+                    */
+                    AddCodeLine ("jsr __div16");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    /* Push the dividend high word first, so the low word
+                    ** ends up at $1,s; then load the constant divisor.
+                    */
+                    AddCodeLine ("phx");
+                    AddCodeLine ("pha");
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __div32");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    AddCodeLine ("ply");
+                } else {
+                    AddCodeLine ("jsr __div32");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4307,7 +4360,48 @@ void g_mod (unsigned flags, unsigned long val)
 /* Primary = TOS % Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        /* Library subroutines, remainder follows the sign of the
+        ** dividend like the division itself. The remainder is the same
+        ** division run, so the arms mirror g_div with the mod entry.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("pha");
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __mod16");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                } else {
+                    AddCodeLine ("jsr __mod16");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("phx");
+                    AddCodeLine ("pha");
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __mod32");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    AddCodeLine ("ply");
+                } else {
+                    AddCodeLine ("jsr __mod32");
+                    AddCodeLine ("ply");           /* discard the dividend */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4721,7 +4815,181 @@ void g_asr (unsigned flags, unsigned long val)
 /* Primary = TOS >> Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        unsigned LPos, LDone, LLoop, LSkip;
+        int n;
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    n = (int) (val & 0x0F);
+                    if (n > 0) {
+                        if (flags & CF_UNSIGNED) {
+                            AddCodeLine ("sta $00E2");
+                            while (n--) {
+                                AddCodeLine ("lsr $00E2");
+                            }
+                            AddCodeLine ("lda $00E2");
+                        } else {
+                            /* Arithmetic shift for negative values via
+                            ** v >> n == ~((~v) >> n), n >= 1.
+                            */
+                            LPos = GetLocalLabel ();
+                            LDone = GetLocalLabel ();
+                            AddCodeLine ("sta $00E2");
+                            AddCodeLine ("bit #$8000");
+                            AddCodeLine ("bne %s", LocalLabelName (LPos));
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("sta $00E2");
+                            n = (int) (val & 0x0F);
+                            while (n--) {
+                                AddCodeLine ("lsr $00E2");
+                            }
+                            AddCodeLine ("lda $00E2");
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("jmp %s", LocalLabelName (LDone));
+                            g_defcodelabel (LPos);
+                            n = (int) (val & 0x0F);
+                            while (n--) {
+                                AddCodeLine ("lsr $00E2");
+                            }
+                            AddCodeLine ("lda $00E2");
+                            g_defcodelabel (LDone);
+                        }
+                    }
+                } else {
+                    LDone = GetLocalLabel ();
+                    AddCodeLine ("and #$000F");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("beq %s", LocalLabelName (LDone));
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sta $00E2");
+                    LLoop = GetLocalLabel ();
+                    g_defcodelabel (LLoop);
+                    AddCodeLine ("lsr $00E2");
+                    if ((flags & CF_UNSIGNED) == 0) {
+                        /* The old sign bit has moved down to bit 14 with
+                        ** the logical shift; copy it back into bit 15.
+                        */
+                        LSkip = GetLocalLabel ();
+                        AddCodeLine ("lda $00E2");
+                        AddCodeLine ("and #$4000");
+                        AddCodeLine ("beq %s", LocalLabelName (LSkip));
+                        AddCodeLine ("lda $00E2");
+                        AddCodeLine ("ora #$8000");
+                        AddCodeLine ("sta $00E2");
+                        g_defcodelabel (LSkip);
+                    }
+                    AddCodeLine ("dex");
+                    AddCodeLine ("bne %s", LocalLabelName (LLoop));
+                    AddCodeLine ("lda $00E2");
+                    g_defcodelabel (LDone);
+                    AddCodeLine ("ply");           /* drop the value */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    n = (int) (val & 0x1F);
+                    if (n > 0) {
+                        if (flags & CF_UNSIGNED) {
+                            if (n >= 16) {
+                                /* Whole word step: low word takes the high
+                                ** word, the high word becomes zero.
+                                */
+                                AddCodeLine ("txa");
+                                AddCodeLine ("ldx #$0000");
+                                n -= 16;
+                            }
+                            if (n > 0) {
+                                AddCodeLine ("sta $00E2");
+                                AddCodeLine ("stx $00E4");
+                                while (n--) {
+                                    AddCodeLine ("lsr $00E4");
+                                    AddCodeLine ("ror $00E2");
+                                }
+                                AddCodeLine ("lda $00E2");
+                                AddCodeLine ("ldx $00E4");
+                            }
+                        } else {
+                            /* Arithmetic shift for negative values via
+                            ** v >> n == ~((~v) >> n), valid for any n >= 1.
+                            */
+                            LPos = GetLocalLabel ();
+                            LDone = GetLocalLabel ();
+                            AddCodeLine ("sta $00E2");
+                            AddCodeLine ("stx $00E4");
+                            AddCodeLine ("lda $00E4");
+                            AddCodeLine ("bit #$8000");
+                            AddCodeLine ("beq %s", LocalLabelName (LPos));
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("sta $00E4");
+                            AddCodeLine ("lda $00E2");
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("sta $00E2");
+                            n = (int) (val & 0x1F);
+                            while (n--) {
+                                AddCodeLine ("lsr $00E4");
+                                AddCodeLine ("ror $00E2");
+                            }
+                            AddCodeLine ("lda $00E4");
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("tax");
+                            AddCodeLine ("lda $00E2");
+                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("jmp %s", LocalLabelName (LDone));
+                            g_defcodelabel (LPos);
+                            n = (int) (val & 0x1F);
+                            while (n--) {
+                                AddCodeLine ("lsr $00E4");
+                                AddCodeLine ("ror $00E2");
+                            }
+                            AddCodeLine ("lda $00E2");
+                            AddCodeLine ("ldx $00E4");
+                            g_defcodelabel (LDone);
+                        }
+                    }
+                } else {
+                    LDone = GetLocalLabel ();
+                    AddCodeLine ("and #$001F");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("beq %s", LocalLabelName (LDone));
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $3,s");
+                    AddCodeLine ("sta $00E4");
+                    LLoop = GetLocalLabel ();
+                    g_defcodelabel (LLoop);
+                    AddCodeLine ("lsr $00E4");
+                    AddCodeLine ("ror $00E2");
+                    if ((flags & CF_UNSIGNED) == 0) {
+                        LSkip = GetLocalLabel ();
+                        AddCodeLine ("lda $00E4");
+                        AddCodeLine ("and #$4000");
+                        AddCodeLine ("beq %s", LocalLabelName (LSkip));
+                        AddCodeLine ("lda $00E4");
+                        AddCodeLine ("ora #$8000");
+                        AddCodeLine ("sta $00E4");
+                        g_defcodelabel (LSkip);
+                    }
+                    AddCodeLine ("dex");
+                    AddCodeLine ("bne %s", LocalLabelName (LLoop));
+                    AddCodeLine ("lda $00E2");
+                    AddCodeLine ("ldx $00E4");
+                    g_defcodelabel (LDone);
+                    AddCodeLine ("ply");           /* drop the value */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     static const char* const ops[4] = {
@@ -4856,7 +5124,94 @@ void g_asl (unsigned flags, unsigned long val)
 /* Primary = TOS << Primary */
 {
     if (CPU == CPU_65816) {
-        assert(0);
+        unsigned LDone, LLoop;
+        int n;
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    n = (int) (val & 0x0F);
+                    if (n > 0) {
+                        AddCodeLine ("sta $00E2");
+                        while (n--) {
+                            AddCodeLine ("asl $00E2");
+                        }
+                        AddCodeLine ("lda $00E2");
+                    }
+                } else {
+                    /* The shift count is in the primary register while the
+                    ** value to shift sits on the stack above the frame.
+                    */
+                    LDone = GetLocalLabel ();
+                    AddCodeLine ("and #$000F");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("beq %s", LocalLabelName (LDone));
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sta $00E2");
+                    LLoop = GetLocalLabel ();
+                    g_defcodelabel (LLoop);
+                    AddCodeLine ("asl $00E2");
+                    AddCodeLine ("dex");
+                    AddCodeLine ("bne %s", LocalLabelName (LLoop));
+                    AddCodeLine ("lda $00E2");
+                    g_defcodelabel (LDone);
+                    AddCodeLine ("ply");           /* drop the value */
+                    pop (flags);
+                }
+                break;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    n = (int) (val & 0x1F);
+                    if (n >= 16) {
+                        /* Whole word steps: the high word is the old low
+                        ** word, the low word becomes zero.
+                        */
+                        AddCodeLine ("tax");
+                        AddCodeLine ("lda #$0000");
+                        n -= 16;
+                    }
+                    if (n > 0) {
+                        AddCodeLine ("sta $00E2");
+                        AddCodeLine ("stx $00E4");
+                        while (n--) {
+                            AddCodeLine ("asl $00E2");
+                            AddCodeLine ("rol $00E4");
+                        }
+                        AddCodeLine ("lda $00E2");
+                        AddCodeLine ("ldx $00E4");
+                    }
+                } else {
+                    LDone = GetLocalLabel ();
+                    AddCodeLine ("and #$001F");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("beq %s", LocalLabelName (LDone));
+                    AddCodeLine ("lda $1,s");
+                    AddCodeLine ("sta $00E2");
+                    AddCodeLine ("lda $3,s");
+                    AddCodeLine ("sta $00E4");
+                    LLoop = GetLocalLabel ();
+                    g_defcodelabel (LLoop);
+                    AddCodeLine ("asl $00E2");
+                    AddCodeLine ("rol $00E4");
+                    AddCodeLine ("dex");
+                    AddCodeLine ("bne %s", LocalLabelName (LLoop));
+                    AddCodeLine ("lda $00E2");
+                    AddCodeLine ("ldx $00E4");
+                    g_defcodelabel (LDone);
+                    AddCodeLine ("ply");           /* drop the value */
+                    AddCodeLine ("ply");
+                    pop (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
     }
 
     static const char* const ops[4] = {
