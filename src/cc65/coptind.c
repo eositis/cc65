@@ -37,7 +37,9 @@
 #include "cpu.h"
 
 /* cc65 */
+#include "asmlabel.h"
 #include "codeent.h"
+#include "codelab.h"
 #include "coptind.h"
 #include "codeinfo.h"
 #include "codeopt.h"
@@ -2138,6 +2140,99 @@ unsigned OptPrecalc (CodeSeg* S)
 
 
 
+static unsigned IsSkipBranch (CodeSeg* S, unsigned I, const CodeEntry* E)
+/* Return true if the branch entry at index I is the inverse branch of a
+** pair created by MakeLongBranch65816(): It is immediately followed by an
+** unconditional jump, and the target label of the branch is defined right
+** behind that jump. Such branches have a fixed short distance and must
+** not be expanded again.
+*/
+{
+    const CodeEntry* N;
+
+    if (E->JumpTo == 0 || I + 1 >= CS_GetEntryCount (S)) {
+        return 0;
+    }
+    N = CS_GetEntry (S, I + 1);
+    if (N->OPC != OP65_JMP) {
+        return 0;
+    }
+    if (I + 2 >= CS_GetEntryCount (S)) {
+        return 0;
+    }
+    return E->JumpTo->Owner == CS_GetEntry (S, I + 2);
+}
+
+
+
+static int MakeLongBranch65816 (CodeSeg* S, unsigned I, CodeEntry* E)
+/* Replace the conditional branch entry at index I by a sequence that is
+** always correct regardless of the branch distance:
+**
+**      <inverse branch> Skip
+**      jmp Target
+** Skip: ...
+**
+** The 65816 has no 16-bit relative conditional branch, and the assembler
+** does not widen branches; and since many instructions have a different
+** size in 16-bit accumulator mode than the 6502 opcode tables say, the
+** calculated branch distances are not reliable on this CPU. The inverse
+** branch, however, always skips over the three byte absolute jump, so its
+** distance is fixed and short. Any labels attached to the original branch
+** are preserved. Return true if the entry was replaced.
+*/
+{
+    CodeEntry* After;
+    CodeLabel* Skip;
+    CodeEntry* J;
+
+    /* The inverse branch must jump to the insn following the jump, so
+    ** there must be an insn following the branch we replace.
+    */
+    if (I + 1 >= CS_GetEntryCount (S)) {
+        return 0;
+    }
+    After = CS_GetEntry (S, I + 1);
+    if (After == 0) {
+        return 0;
+    }
+
+    /* Create the label that the inverse branch skips to */
+    Skip = CS_AddLabel (S, LocalLabelName (GetLocalLabel ()));
+
+    /* Insert an absolute jump to the original target behind the branch.
+    ** The target may be an external symbol, in which case JumpTo is zero
+    ** and the argument string holds the symbol name.
+    */
+    J = NewCodeEntry (OP65_JMP, AM65_BRA,
+                      E->JumpTo? E->JumpTo->Name : E->Arg,
+                      E->JumpTo, E->LI);
+    CS_InsertEntry (S, J, I + 1);
+
+    /* Define the skip label right behind the jump */
+    CE_AttachLabel (After, Skip);
+
+    /* Turn the original branch into the inverse branch to the skip label
+    ** (the branch taken flag now means "skip the jump").
+    */
+    CE_ReplaceOPC (E, GetInverseBranch (E->OPC));
+    if (E->JumpTo) {
+        /* Branch to a local label: move the reference over to the skip
+        ** label so that the JumpFrom lists stay consistent.
+        */
+        CS_MoveLabelRef (S, E, Skip);
+    } else {
+        /* Branch to an external symbol: there is no label reference to
+        ** move, just create the new one (this also replaces the arg).
+        */
+        CL_AddRef (Skip, E);
+    }
+
+    return 1;
+}
+
+
+
 unsigned OptBranchDist (CodeSeg* S)
 /* Change branches for the distance needed. */
 {
@@ -2153,8 +2248,22 @@ unsigned OptBranchDist (CodeSeg* S)
         /* Check if it's a conditional branch to a local label. */
         if (E->Info & OF_CBRA) {
 
-            /* Is this a branch to a local symbol? */
-            if (E->JumpTo != 0) {
+            if (CPU == CPU_65816) {
+
+                /* The 65816 has no 16-bit relative conditional branch and
+                ** the assembler does not widen branches, so make all
+                ** conditional branches long by expanding them into an
+                ** inverse branch plus an absolute jump (see above).
+                */
+                if ((E->Info & OF_LBRA) == 0    &&
+                    !IsSkipBranch (S, I, E)     &&
+                    MakeLongBranch65816 (S, I, E)) {
+                    ++Changes;
+                    /* Skip over the jump we just inserted */
+                    ++I;
+                }
+
+            } else if (E->JumpTo != 0) {
 
                 /* Check if the branch distance is short */
                 int IsShort = IsShortDist (GetBranchDist (S, I, E->JumpTo->Owner));
@@ -2178,12 +2287,17 @@ unsigned OptBranchDist (CodeSeg* S)
 
             }
 
-        } else if ((CPUIsets[CPU] & CPU_ISET_65SC02) != 0 &&
-                   (E->Info & OF_UBRA) != 0               &&
-                   E->JumpTo != 0                         &&
+        } else if (CPU != CPU_65816                         &&
+                   (CPUIsets[CPU] & CPU_ISET_65SC02) != 0   &&
+                   (E->Info & OF_UBRA) != 0                 &&
+                   E->JumpTo != 0                           &&
                    IsShortDist (GetBranchDist (S, I, E->JumpTo->Owner))) {
 
-            /* The jump is short and may be replaced by a BRA on the 65C02 CPU */
+            /* The jump is short and may be replaced by a BRA on the 65C02 CPU.
+            ** Not on the 65816: The distance calculation uses 6502 insn sizes
+            ** which are wrong for many 16-bit accumulator mode insns, so a
+            ** jmp may be misjudged as short here.
+            */
             CE_ReplaceOPC (E, OP65_BRA);
             ++Changes;
         }

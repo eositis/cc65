@@ -34,6 +34,7 @@
 
 
 #include <stdlib.h>
+#include <string.h>
 
 /* common */
 #include "chartype.h"
@@ -1396,7 +1397,18 @@ void CE_Output (const CodeEntry* E)
     unsigned LabelCount = CollCount (&E->Labels);
     unsigned I;
     for (I = 0; I < LabelCount; ++I) {
-        CL_Output (CollConstAt (&E->Labels, I));
+
+        /* Output this label */
+        const CodeLabel* L = CollConstAt (&E->Labels, I);
+        CL_Output (L);
+
+        /* If this is not the last label, make sure the line is terminated:
+        ** CL_Output emits a linefeed only for long labels, but the
+        ** assembler doesn't accept more than one label per line.
+        */
+        if (I != LabelCount - 1 && strlen (L->Name) <= 6) {
+            WriteOutput ("\n");
+        }
     }
 
     /* Get the opcode description */

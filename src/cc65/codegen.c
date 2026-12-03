@@ -957,8 +957,13 @@ void g_getlocal (unsigned Flags, int Offs)
                 break;
             case CF_LONG:
                 CheckLocalOffs(Offs);
-                assert((Offs + 2 >= 0) && (Offs + 2 <= 256));
-                AddCodeLine("lda $%02X,s", Offs + 2);
+                assert((Offs + 3 >= 0) && (Offs + 3 <= 256));
+                /* The long occupies two 16-bit stack slots: the low word
+                ** is at Offs + 1, the high word at Offs + 3. Beware: With
+                ** A16, lda reads two bytes, so lda Offs+2 would mix the
+                ** two words.
+                */
+                AddCodeLine("lda $%02X,s", Offs + 3);
                 AddCodeLine("tax");
                 AddCodeLine("lda $%02X,s", Offs + 1);
                 break;
@@ -2177,13 +2182,17 @@ void g_addlocal (unsigned flags, int offs)
                 break;
 
             case CF_LONG:
+                /* Keep the low word result in DP scratch: pha would shift
+                ** the stack frame, making the Offs + 3 operand point to
+                ** the wrong slot while it is on the stack.
+                */
                 AddCodeLine ("clc");
                 AddCodeLine ("adc $%02X,s", offs + 1);
-                AddCodeLine ("pha");
+                AddCodeLine ("sta $00E2");
                 AddCodeLine ("txa");
                 AddCodeLine ("adc $%02X,s", offs + 3);
                 AddCodeLine ("tax");
-                AddCodeLine ("pla");
+                AddCodeLine ("lda $00E2");
                 break;
 
             default:
@@ -2588,7 +2597,12 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
                 AddCodeLine ("txa");
                 AddCodeLine ("adc $%02X,s", Offs + 3);
                 AddCodeLine ("sta $%02X,s", Offs + 3);
-                AddCodeLine ("ldx $%02X,s", Offs + 3);
+                /* Reload the high word into X: The assembler doesn't
+                ** accept ldx/stx with stack-relative addressing, so load
+                ** into A and transfer.
+                */
+                AddCodeLine ("lda $%02X,s", Offs + 3);
+                AddCodeLine ("tax");
                 AddCodeLine ("lda $%02X,s", Offs + 1);
                 break;
             }
@@ -3758,6 +3772,18 @@ void g_jump (unsigned Label)
 void g_truejump (unsigned flags attribute ((unused)), unsigned label)
 /* Jump to label if zero flag clear */
 {
+    if (CPU == CPU_65816) {
+        /* The 65816 has no 16-bit relative conditional branch, the
+        ** assembler does not widen branches and it doesn't know the Jcc
+        ** pseudo mnemonics, so jump over an absolute jump with the
+        ** inverse short branch. The skip label distance is fixed.
+        */
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("beq %s", LocalLabelName (L));
+        AddCodeLine ("jmp %s", LocalLabelName (label));
+        g_defcodelabel (L);
+        return;
+    }
     AddCodeLine ("jne %s", LocalLabelName (label));
 }
 
@@ -3766,6 +3792,14 @@ void g_truejump (unsigned flags attribute ((unused)), unsigned label)
 void g_falsejump (unsigned flags attribute ((unused)), unsigned label)
 /* Jump to label if zero flag set */
 {
+    if (CPU == CPU_65816) {
+        /* See g_truejump() above */
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("bne %s", LocalLabelName (L));
+        AddCodeLine ("jmp %s", LocalLabelName (label));
+        g_defcodelabel (L);
+        return;
+    }
     AddCodeLine ("jeq %s", LocalLabelName (label));
 }
 
@@ -4815,7 +4849,7 @@ void g_asr (unsigned flags, unsigned long val)
 /* Primary = TOS >> Primary */
 {
     if (CPU == CPU_65816) {
-        unsigned LPos, LDone, LLoop, LSkip;
+        unsigned LDone, LLoop, LSkip;
         int n;
 
         switch (flags & CF_TYPEMASK) {
@@ -4832,30 +4866,26 @@ void g_asr (unsigned flags, unsigned long val)
                             }
                             AddCodeLine ("lda $00E2");
                         } else {
-                            /* Arithmetic shift for negative values via
-                            ** v >> n == ~((~v) >> n), n >= 1.
+                            /* Branchless arithmetic shift: with M set to
+                            ** $FFFF for negative values and $0000 else,
+                            ** v >> n == ((v ^ M) >> n) ^ M for a logical
+                            ** right shift, for every n >= 1.
                             */
-                            LPos = GetLocalLabel ();
-                            LDone = GetLocalLabel ();
                             AddCodeLine ("sta $00E2");
-                            AddCodeLine ("bit #$8000");
-                            AddCodeLine ("bne %s", LocalLabelName (LPos));
+                            AddCodeLine ("asl a");
+                            AddCodeLine ("lda #$0000");
+                            AddCodeLine ("sbc #$0000");
                             AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("sta $00E4");
+                            AddCodeLine ("lda $00E2");
+                            AddCodeLine ("eor $00E4");
                             AddCodeLine ("sta $00E2");
                             n = (int) (val & 0x0F);
                             while (n--) {
                                 AddCodeLine ("lsr $00E2");
                             }
                             AddCodeLine ("lda $00E2");
-                            AddCodeLine ("eor #$FFFF");
-                            AddCodeLine ("jmp %s", LocalLabelName (LDone));
-                            g_defcodelabel (LPos);
-                            n = (int) (val & 0x0F);
-                            while (n--) {
-                                AddCodeLine ("lsr $00E2");
-                            }
-                            AddCodeLine ("lda $00E2");
-                            g_defcodelabel (LDone);
+                            AddCodeLine ("eor $00E4");
                         }
                     }
                 } else {
@@ -4914,41 +4944,34 @@ void g_asr (unsigned flags, unsigned long val)
                                 AddCodeLine ("ldx $00E4");
                             }
                         } else {
-                            /* Arithmetic shift for negative values via
-                            ** v >> n == ~((~v) >> n), valid for any n >= 1.
+                            /* Branchless arithmetic shift with an XOR
+                            ** mask, same identity as CF_INT: M = $FFFF
+                            ** per word for negative values, zero else.
                             */
-                            LPos = GetLocalLabel ();
-                            LDone = GetLocalLabel ();
                             AddCodeLine ("sta $00E2");
                             AddCodeLine ("stx $00E4");
-                            AddCodeLine ("lda $00E4");
-                            AddCodeLine ("bit #$8000");
-                            AddCodeLine ("beq %s", LocalLabelName (LPos));
+                            AddCodeLine ("txa");
+                            AddCodeLine ("asl a");
+                            AddCodeLine ("lda #$0000");
+                            AddCodeLine ("sbc #$0000");
                             AddCodeLine ("eor #$FFFF");
-                            AddCodeLine ("sta $00E4");
+                            AddCodeLine ("sta $00E6");
                             AddCodeLine ("lda $00E2");
-                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("eor $00E6");
                             AddCodeLine ("sta $00E2");
+                            AddCodeLine ("lda $00E4");
+                            AddCodeLine ("eor $00E6");
+                            AddCodeLine ("sta $00E4");
                             n = (int) (val & 0x1F);
                             while (n--) {
                                 AddCodeLine ("lsr $00E4");
                                 AddCodeLine ("ror $00E2");
                             }
                             AddCodeLine ("lda $00E4");
-                            AddCodeLine ("eor #$FFFF");
+                            AddCodeLine ("eor $00E6");
                             AddCodeLine ("tax");
                             AddCodeLine ("lda $00E2");
-                            AddCodeLine ("eor #$FFFF");
-                            AddCodeLine ("jmp %s", LocalLabelName (LDone));
-                            g_defcodelabel (LPos);
-                            n = (int) (val & 0x1F);
-                            while (n--) {
-                                AddCodeLine ("lsr $00E4");
-                                AddCodeLine ("ror $00E2");
-                            }
-                            AddCodeLine ("lda $00E2");
-                            AddCodeLine ("ldx $00E4");
-                            g_defcodelabel (LDone);
+                            AddCodeLine ("eor $00E6");
                         }
                     }
                 } else {
