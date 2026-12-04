@@ -52,6 +52,7 @@
 #include "casenode.h"
 #include "codeseg.h"
 #include "dataseg.h"
+#include "datatype.h"
 #include "error.h"
 #include "global.h"
 #include "segments.h"
@@ -296,6 +297,19 @@ unsigned sizeofarg (unsigned flags)
             /* NOTREACHED */
             return 2;
     }
+}
+
+
+
+unsigned CFIntVal (void)
+/* Return the code generator flags for values with the width of a C int.
+** sizeof(int) is 2 on all classic targets, in which case this returns
+** CF_INT/CF_PTR and all output is unchanged. The uC-GS ucgs target uses
+** 32-bit ints and pointers, which the code generator knows as the CF_LONG
+** class. Written as a function because CF_PTR is an alias of CF_INT and
+** CF_LONG is zero, so no macro can express both arms. */
+{
+    return (SizeOfInt > 2)? CF_LONG : CF_PTR;
 }
 
 
@@ -1499,7 +1513,7 @@ void g_putind (unsigned Flags, unsigned Offs)
 
         /* fixup stack */
         AddCodeLine("ply");
-        pop (CF_PTR);
+        pop (CFIntVal ());
 
         return;
     }
@@ -1564,7 +1578,7 @@ void g_putind (unsigned Flags, unsigned Offs)
     }
 
     /* Pop the argument which is always a pointer */
-    pop (CF_PTR);
+    pop (CFIntVal ());
 }
 
 
@@ -1890,7 +1904,7 @@ unsigned g_typeadjust (unsigned lhs, unsigned rhs)
     if (rtype == CF_LONG || ltype == CF_LONG) {
         result |= CF_LONG;
     } else {
-        result |= CF_INT;
+        result |= CFIntVal ();
     }
     return result;
 }
@@ -2690,7 +2704,7 @@ void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
         ** function stay balanced.
         */
         AddCodeLine ("pha");
-        push (CF_PTR);
+        push (CFIntVal ());
 
         switch (flags & CF_TYPEMASK) {
 
@@ -2764,7 +2778,7 @@ void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
                 typeerror (flags);
         }
         AddCodeLine ("ply");
-        pop (CF_PTR);
+        pop (CFIntVal ());
         return;
     }
 
@@ -2785,7 +2799,7 @@ void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
         case CF_INT:
         case CF_LONG:
             AddCodeLine ("jsr pushax");         /* Push the address */
-            push (CF_PTR);                      /* Correct the internal sp */
+            push (CFIntVal ());                      /* Correct the internal sp */
             g_getind (flags, offs);             /* Fetch the value */
             g_inc (flags, val);                 /* Increment value in primary */
             g_putind (flags, offs);             /* Store the value back */
@@ -3122,7 +3136,7 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
         ** function stay balanced.
         */
         AddCodeLine ("pha");
-        push (CF_PTR);
+        push (CFIntVal ());
 
         switch (flags & CF_TYPEMASK) {
 
@@ -3194,7 +3208,7 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
                 typeerror (flags);
         }
         AddCodeLine ("ply");
-        pop (CF_PTR);
+        pop (CFIntVal ());
         return;
     }
 
@@ -3215,7 +3229,7 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
         case CF_INT:
         case CF_LONG:
             AddCodeLine ("jsr pushax");         /* Push the address */
-            push (CF_PTR);                      /* Correct the internal sp */
+            push (CFIntVal ());                      /* Correct the internal sp */
             g_getind (flags, offs);             /* Fetch the value */
             g_dec (flags, val);                 /* Increment value in primary */
             g_putind (flags, offs);             /* Store the value back */

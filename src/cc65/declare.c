@@ -849,7 +849,7 @@ static SymEntry* ParseStructDecl (const char* Name)
                 AddBitField (Decl.Ident, Offs, BitOffs % CHAR_BITS, FieldWidth);
                 BitOffs += FieldWidth;
                 CHECK (BitOffs <= (int) INT_BITS);
-                if (BitOffs == INT_BITS) {
+                if (BitOffs == (int) INT_BITS) {
                     StructSize += SIZEOF_INT;
                     BitOffs = 0;
                 }
@@ -1843,7 +1843,7 @@ static void OutputBitFieldData (StructInitData* SI)
     if (SI->ValBits > 0) {
 
         /* Output the data */
-        g_defdata (CF_INT | CF_UNSIGNED | CF_CONST, SI->BitVal, 0);
+        g_defdata (CFIntVal () | CF_UNSIGNED | CF_CONST, SI->BitVal, 0);
 
         /* Clear the data from SI and account for the size */
         SI->BitVal  = 0;

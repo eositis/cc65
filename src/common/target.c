@@ -177,6 +177,7 @@ static const TargetEntry TargetMap[] = {
     {   "sim65c02",     TGT_SIM65C02     },
     {   "supervision",  TGT_SUPERVISION  },
     {   "telestrat",    TGT_TELESTRAT    },
+    {   "ucgs",         TGT_UCGS         },
     {   "vic20",        TGT_VIC20        },
 };
 #define MAP_ENTRY_COUNT         (sizeof (TargetMap) / sizeof (TargetMap[0]))
@@ -219,6 +220,7 @@ static const TargetProperties PropertyTable[TGT_COUNT] = {
     { "cx16",           CPU_65C02,      BINFMT_BINARY,      CTPET   },
     { "my65816",        CPU_65816,      BINFMT_BINARY,      CTNone  },
     { "apple2gs",       CPU_65816,      BINFMT_BINARY,      CTNone  },
+    { "ucgs",           CPU_65816,      BINFMT_BINARY,      CTNone  },
 };
 
 /* Target system */

@@ -475,7 +475,7 @@ void NewFunc (SymEntry* Func)
         /* Generate the push */
         if (IsTypeFunc (D->LastParam->Type)) {
             /* Pointer to function */
-            Flags = CF_PTR;
+            Flags = CFIntVal ();
         } else {
             Flags = TypeOf (D->LastParam->Type) | CF_FORCECHAR;
         }
@@ -562,7 +562,7 @@ void NewFunc (SymEntry* Func)
     ** The code is removed by the optimizer if unused.
     */
     if (C99MainFunc) {
-        g_getimmed (CF_INT | CF_CONST, 0, 0);
+        g_getimmed (CFIntVal () | CF_CONST, 0, 0);
     }
 
     /* Output the function exit code label */

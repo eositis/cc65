@@ -101,7 +101,7 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         ** low byte.
         */
         if (ED_IsBitField (Expr)) {
-            Flags |= (Expr->BitOffs + Expr->BitWidth <= CHAR_BITS)? CF_CHAR : CF_INT;
+            Flags |= (Expr->BitOffs + Expr->BitWidth <= CHAR_BITS)? CF_CHAR : CFIntVal ();
             Flags |= CF_UNSIGNED;
         } else {
             Flags |= TypeOf (Expr->Type);
@@ -159,7 +159,7 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         ** operations.
         */
         if (ED_IsBitField (Expr)) {
-            unsigned F = CF_INT | CF_UNSIGNED | CF_CONST | (Flags & CF_TEST);
+            unsigned F = CFIntVal () | CF_UNSIGNED | CF_CONST | (Flags & CF_TEST);
             /* Shift right by the bit offset */
             g_asr (F, Expr->BitOffs);
             /* And by the width if the field doesn't end on an int boundary */

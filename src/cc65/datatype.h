@@ -166,10 +166,16 @@ struct Type {
 #define UNSPECIFIED     -1L     /* Element count was not specified */
 #define FLEXIBLE        0L      /* Flexible array struct member */
 
+/* Runtime width of a C int (and therefore of a pointer, which shares it).
+** All classic targets use 2; the uC-GS ucgs target uses 4. The compiler
+** driver sets this when the target is selected, before anything is parsed.
+** The SIZEOF_INT/SIZEOF_PTR macros below evaluate through this variable. */
+extern unsigned SizeOfInt;
+
 /* Sizes. Floating point sizes come from fp.h */
 #define SIZEOF_CHAR     1U
 #define SIZEOF_SHORT    2U
-#define SIZEOF_INT      2U
+#define SIZEOF_INT      SizeOfInt
 #define SIZEOF_LONG     4U
 #define SIZEOF_LONGLONG 8U
 #define SIZEOF_FLOAT    (FP_F_Size())

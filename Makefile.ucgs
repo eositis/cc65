@@ -17,7 +17,7 @@ SHELL := /bin/sh
 MAKEFLAGS += --no-print-directory
 
 # 65816 machine libraries maintained in this tree.
-LIB_TARGETS := apple2gs
+LIB_TARGETS := apple2gs ucgs
 
 # Tools built into bin/, from the per-program phony targets of src/Makefile.
 # od65/sim65/sp65/cl65/grc65/chrcvt65 are not needed for the 65816 targets.

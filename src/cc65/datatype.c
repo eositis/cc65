@@ -497,6 +497,12 @@ unsigned CheckedPSizeOf (const Type* T)
 
 
 
+unsigned SizeOfInt = 2U;
+/* Width of a C int (and of a pointer). Overridden by the compiler driver
+** for targets with wide ints (ucgs: 32 bit). */
+
+
+
 unsigned TypeOf (const Type* T)
 /* Get the code generator base type of the object */
 {
@@ -509,15 +515,19 @@ unsigned TypeOf (const Type* T)
             return CF_CHAR | CF_UNSIGNED;
 
         case T_SHORT:
-        case T_INT:
-        case T_ENUM:
             return CF_INT;
 
+        case T_INT:
+        case T_ENUM:
+            return (SizeOfInt > 2)? CF_LONG : CF_INT;
+
         case T_USHORT:
+            return CF_INT | CF_UNSIGNED;
+
         case T_UINT:
         case T_PTR:
         case T_ARRAY:
-            return CF_INT | CF_UNSIGNED;
+            return (SizeOfInt > 2)? CF_LONG | CF_UNSIGNED : CF_INT | CF_UNSIGNED;
 
         case T_LONG:
             return CF_LONG;
@@ -536,7 +546,7 @@ unsigned TypeOf (const Type* T)
         case T_STRUCT:
         case T_UNION:
             /* Address of ... */
-            return CF_INT | CF_UNSIGNED;
+            return (SizeOfInt > 2)? CF_LONG | CF_UNSIGNED : CF_INT | CF_UNSIGNED;
 
         default:
             Error ("Illegal type %04lX", T->C);

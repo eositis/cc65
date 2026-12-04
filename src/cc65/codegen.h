@@ -188,6 +188,12 @@ int push (unsigned flags);
 /* Push an argument of the given size */
 
 unsigned sizeofarg (unsigned flags);
+
+unsigned CFIntVal (void);
+/* Code generator flags for values that have the width of a C int (and of a
+** pointer, which shares it). This is CF_INT on the classic targets and the
+** CF_LONG class where sizeof(int) is 32 bit (ucgs). Runtime function, not
+** macro: CF_PTR is an alias of CF_INT and CF_LONG is zero. */
 /* Return the size of a function argument type that is encoded in flags */
 
 

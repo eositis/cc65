@@ -343,6 +343,10 @@ static void SetSys (const char* Sys)
             NewSymbol ("__APPLE2GS__", 1);
             break;
 
+        case TGT_UCGS:
+            NewSymbol ("__UCGS__", 1);
+            break;
+
         default:
             AbEnd ("Invalid target name: '%s'", Sys);
 

@@ -253,7 +253,7 @@ void PushAddr (const ExprDesc* Expr)
     /* Get the address on stack if needed */
     if (ED_IsLocExpr (Expr)) {
         /* Push the address (always a pointer) */
-        g_push (CF_PTR, 0);
+        g_push (CFIntVal (), 0);
     }
 }
 
@@ -512,7 +512,7 @@ static void FunctionCall (ExprDesc* Expr)
             GetCodePos (&Mark);
 
             /* Push the pointer onto the stack and remember the offset */
-            g_push (CF_PTR, 0);
+            g_push (CFIntVal (), 0);
             PtrOffs = StackPtr;
         }
 
@@ -569,7 +569,7 @@ static void FunctionCall (ExprDesc* Expr)
                     PtrOnStack = 0;
                 } else {
                     /* Load from the saved copy */
-                    g_getlocal (CF_PTR, PtrOffs);
+                    g_getlocal (CFIntVal (), PtrOffs);
                 }
             } else {
                 /* Load from original location */
@@ -592,7 +592,7 @@ static void FunctionCall (ExprDesc* Expr)
         /* If we have a pointer on stack, remove it */
         if (PtrOnStack) {
             g_drop (SIZEOF_PTR);
-            pop (CF_PTR);
+            pop (CFIntVal ());
         }
 
         /* Skip T_PTR */
@@ -928,7 +928,7 @@ static void ArrayRef (ExprDesc* Expr)
         ** other than 16bit stuff when doing indexing.
         */
         GetCodePos (&Mark2);
-        g_push (CF_PTR, 0);
+        g_push (CFIntVal (), 0);
     }
 
     /* TOS now contains ptr to array elements. Get the subscript. */
@@ -1043,7 +1043,7 @@ static void ArrayRef (ExprDesc* Expr)
             ** we will ignore the true type of the subscript here and
             ** use always an int. #### Use offset but beware of LoadExpr!
             */
-            g_inc (CF_INT | CF_CONST, Subscript.IVal);
+            g_inc (CFIntVal () | CF_CONST, Subscript.IVal);
 
         }
 
@@ -1060,7 +1060,7 @@ static void ArrayRef (ExprDesc* Expr)
             ** portion of the index (which is in (e)ax, so there's no further
             ** action required).
             */
-            g_scale (CF_INT, CheckedSizeOf (ElementType));
+            g_scale (CFIntVal (), CheckedSizeOf (ElementType));
 
         } else {
 
@@ -1071,11 +1071,11 @@ static void ArrayRef (ExprDesc* Expr)
             ** push the subscript.
             */
             if (ConstBaseAddr) {
-                g_push (CF_INT, 0);
+                g_push (CFIntVal (), 0);
                 LoadExpr (CF_NONE, Expr);
                 ConstBaseAddr = 0;
             } else {
-                g_swap (CF_INT);
+                g_swap (CFIntVal ());
             }
 
             /* Scale it */
@@ -1094,7 +1094,7 @@ static void ArrayRef (ExprDesc* Expr)
             /* The array base address is on stack and the subscript is in the
             ** primary. Add both.
             */
-            g_add (CF_INT, 0);
+            g_add (CFIntVal (), 0);
 
         } else {
 
@@ -1115,7 +1115,7 @@ static void ArrayRef (ExprDesc* Expr)
                 if (CheckedSizeOf (Subscript.Type) == SIZEOF_CHAR) {
                     Flags = CF_CHAR;
                 } else {
-                    Flags = CF_INT;
+                    Flags = CFIntVal ();
                 }
                 RemoveCode (&Mark2);
 
@@ -1133,17 +1133,17 @@ static void ArrayRef (ExprDesc* Expr)
 
                 if (ED_IsLocAbs (Expr)) {
                     /* Constant numeric address. Just add it */
-                    g_inc (CF_INT, Expr->IVal);
+                    g_inc (CFIntVal (), Expr->IVal);
                 } else if (ED_IsLocStack (Expr)) {
                     /* Base address is a local variable address */
                     if (IsTypeArray (Expr->Type)) {
-                        g_addaddr_local (CF_INT, Expr->IVal);
+                        g_addaddr_local (CFIntVal (), Expr->IVal);
                     } else {
-                        g_addlocal (CF_PTR, Expr->IVal);
+                        g_addlocal (CFIntVal (), Expr->IVal);
                     }
                 } else {
                     /* Base address is a static variable address */
-                    unsigned Flags = CF_INT | GlobalModeFlags (Expr);
+                    unsigned Flags = CFIntVal () | GlobalModeFlags (Expr);
                     if (ED_IsRVal (Expr)) {
                         /* Add the address of the location */
                         g_addaddr_static (Flags, Expr->Name, Expr->IVal);
@@ -2545,9 +2545,9 @@ static void parseadd (ExprDesc* Expr)
             /* Check for pointer arithmetic */
             if (IsClassPtr (lhst) && IsClassInt (rhst)) {
                 /* Left is pointer, right is int, must scale rhs */
-                g_scale (CF_INT, CheckedPSizeOf (lhst));
+                g_scale (CFIntVal (), CheckedPSizeOf (lhst));
                 /* Operate on pointers, result type is a pointer */
-                flags |= CF_PTR;
+                flags |= CFIntVal ();
                 /* Generate the code for the add */
                 if (ED_GetLoc (Expr) == E_LOC_ABS) {
                     /* Numeric constant */
@@ -2562,7 +2562,7 @@ static void parseadd (ExprDesc* Expr)
                 unsigned ScaleFactor = CheckedPSizeOf (rhst);
 
                 /* Operate on pointers, result type is a pointer */
-                flags |= CF_PTR;
+                flags |= CFIntVal ();
                 Expr->Type = Expr2.Type;
 
                 /* Since we do already have rhs in the primary, if lhs is
@@ -2581,8 +2581,8 @@ static void parseadd (ExprDesc* Expr)
                     /* Constant address that must be scaled */
                     g_push (TypeOf (Expr2.Type), 0);    /* rhs --> stack */
                     g_getimmed (flags, Expr->Name, Expr->IVal);
-                    g_scale (CF_PTR, ScaleFactor);
-                    g_add (CF_PTR, 0);
+                    g_scale (CFIntVal (), ScaleFactor);
+                    g_add (CFIntVal (), 0);
                 }
             } else if (IsClassInt (lhst) && IsClassInt (rhst)) {
                 /* Integer addition */
@@ -2598,7 +2598,7 @@ static void parseadd (ExprDesc* Expr)
             } else {
                 /* OOPS */
                 Error ("Invalid operands for binary operator '+'");
-                flags = CF_INT;
+                flags = CFIntVal ();
             }
 
             /* Result is a rvalue in primary register */
@@ -2629,12 +2629,12 @@ static void parseadd (ExprDesc* Expr)
                 /* Left is pointer, right is int, must scale rhs */
                 Expr2.IVal *= CheckedPSizeOf (lhst);
                 /* Operate on pointers, result type is a pointer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
             } else if (IsClassInt (lhst) && IsClassPtr (rhst)) {
                 /* Left is int, right is pointer, must scale lhs (ptr only) */
-                g_scale (CF_INT | CF_CONST, CheckedPSizeOf (rhst));
+                g_scale (CFIntVal () | CF_CONST, CheckedPSizeOf (rhst));
                 /* Operate on pointers, result type is a pointer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
                 Expr->Type = Expr2.Type;
             } else if (IsClassInt (lhst) && IsClassInt (rhst)) {
                 /* Integer addition */
@@ -2642,7 +2642,7 @@ static void parseadd (ExprDesc* Expr)
             } else {
                 /* OOPS */
                 Error ("Invalid operands for binary operator '+'");
-                flags = CF_INT;
+                flags = CFIntVal ();
             }
 
             /* Generate code for the add */
@@ -2659,16 +2659,16 @@ static void parseadd (ExprDesc* Expr)
             /* Check for pointer arithmetic */
             if (IsClassPtr (lhst) && IsClassInt (rhst)) {
                 /* Left is pointer, right is int, must scale rhs */
-                g_scale (CF_INT, CheckedPSizeOf (lhst));
+                g_scale (CFIntVal (), CheckedPSizeOf (lhst));
                 /* Operate on pointers, result type is a pointer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
             } else if (IsClassInt (lhst) && IsClassPtr (rhst)) {
                 /* Left is int, right is pointer, must scale lhs */
                 g_tosint (TypeOf (lhst));       /* Make sure TOS is int */
-                g_swap (CF_INT);                /* Swap TOS and primary */
-                g_scale (CF_INT, CheckedPSizeOf (rhst));
+                g_swap (CFIntVal ());                /* Swap TOS and primary */
+                g_scale (CFIntVal (), CheckedPSizeOf (rhst));
                 /* Operate on pointers, result type is a pointer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
                 Expr->Type = Expr2.Type;
             } else if (IsClassInt (lhst) && IsClassInt (rhst)) {
                 /* Integer addition. Note: Result is never constant.
@@ -2684,7 +2684,7 @@ static void parseadd (ExprDesc* Expr)
             } else {
                 /* OOPS */
                 Error ("Invalid operands for binary operator '+'");
-                flags = CF_INT;
+                flags = CFIntVal ();
             }
 
             /* Generate code for the add */
@@ -2797,7 +2797,7 @@ static void parsesub (ExprDesc* Expr)
                 /* Left is pointer, right is int, must scale rhs */
                 Expr2.IVal *= CheckedPSizeOf (lhst);
                 /* Operate on pointers, result type is a pointer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
             } else if (IsClassPtr (lhst) && IsClassPtr (rhst)) {
                 /* Left is pointer, right is pointer, must scale result */
                 if (TypeCmp (Indirect (lhst), Indirect (rhst)) < TC_QUAL_DIFF) {
@@ -2806,7 +2806,7 @@ static void parsesub (ExprDesc* Expr)
                     rscale = CheckedPSizeOf (lhst);
                 }
                 /* Operate on pointers, result type is an integer */
-                flags = CF_PTR;
+                flags = CFIntVal ();
                 Expr->Type = type_int;
             } else if (IsClassInt (lhst) && IsClassInt (rhst)) {
                 /* Integer subtraction */
@@ -2814,7 +2814,7 @@ static void parsesub (ExprDesc* Expr)
             } else {
                 /* OOPS */
                 Error ("Invalid operands for binary operator '-'");
-                flags = CF_INT;
+                flags = CFIntVal ();
             }
 
             /* Do the subtraction */
@@ -2842,9 +2842,9 @@ static void parsesub (ExprDesc* Expr)
         /* Check for pointer arithmetic */
         if (IsClassPtr (lhst) && IsClassInt (rhst)) {
             /* Left is pointer, right is int, must scale rhs */
-            g_scale (CF_INT, CheckedPSizeOf (lhst));
+            g_scale (CFIntVal (), CheckedPSizeOf (lhst));
             /* Operate on pointers, result type is a pointer */
-            flags = CF_PTR;
+            flags = CFIntVal ();
         } else if (IsClassPtr (lhst) && IsClassPtr (rhst)) {
             /* Left is pointer, right is pointer, must scale result */
             if (TypeCmp (Indirect (lhst), Indirect (rhst)) < TC_QUAL_DIFF) {
@@ -2853,7 +2853,7 @@ static void parsesub (ExprDesc* Expr)
                 rscale = CheckedPSizeOf (lhst);
             }
             /* Operate on pointers, result type is an integer */
-            flags = CF_PTR;
+            flags = CFIntVal ();
             Expr->Type = type_int;
         } else if (IsClassInt (lhst) && IsClassInt (rhst)) {
             /* Integer subtraction. If the left hand side descriptor says that
@@ -2868,7 +2868,7 @@ static void parsesub (ExprDesc* Expr)
         } else {
             /* OOPS */
             Error ("Invalid operands for binary operator '-'");
-            flags = CF_INT;
+            flags = CFIntVal ();
         }
 
         /* Generate code for the sub (the & is a hack here) */
@@ -3140,10 +3140,10 @@ static void hieOr (ExprDesc *Expr)
     /* If we really had boolean ops, generate the end sequence */
     if (BoolOp) {
         DoneLab = GetLocalLabel ();
-        g_getimmed (CF_INT | CF_CONST, 0, 0);   /* Load FALSE */
+        g_getimmed (CFIntVal () | CF_CONST, 0, 0);   /* Load FALSE */
         g_falsejump (CF_NONE, DoneLab);
         g_defcodelabel (TrueLab);
-        g_getimmed (CF_INT | CF_CONST, 1, 0);   /* Load TRUE */
+        g_getimmed (CFIntVal () | CF_CONST, 1, 0);   /* Load TRUE */
         g_defcodelabel (DoneLab);
     }
 }

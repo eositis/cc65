@@ -58,6 +58,7 @@
 #include "asmcode.h"
 #include "compile.h"
 #include "codeopt.h"
+#include "datatype.h"
 #include "error.h"
 #include "global.h"
 #include "incpath.h"
@@ -296,6 +297,16 @@ static void SetSys (const char* Sys)
         case TGT_APPLE2GS:
             DefineNumericMacro ("__APPLE2__", 1);
             DefineNumericMacro ("__APPLE2GS__", 1);
+            break;
+
+        case TGT_UCGS:
+            DefineNumericMacro ("__UCGS__", 1);
+            /* Frozen uC-GS ABI: 32-bit ints/pointers, plain cdecl only,
+            ** signed chars. Set here because SetSys runs at -t parse time,
+            ** before any declaration is seen. */
+            SizeOfInt = 4;
+            AutoCDecl = 1;
+            IS_Set (&SignedChars, 1);
             break;
 
         default:

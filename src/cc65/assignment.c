@@ -89,18 +89,22 @@ void Assignment (ExprDesc* Expr)
         */
         int UseReg = 1;
         Type* stype;
-        switch (Size) {
-            case SIZEOF_CHAR:   stype = type_uchar;             break;
-            case SIZEOF_INT:    stype = type_uint;              break;
-            case SIZEOF_LONG:   stype = type_ulong;             break;
-            default:            stype = ltype; UseReg = 0;      break;
+        if (Size == SIZEOF_CHAR) {
+            stype = type_uchar;
+        } else if (Size == SIZEOF_INT) {
+            /* On wide int targets a plain int copy has long width */
+            stype = (SizeOfInt > 2)? type_ulong : type_uint;
+        } else if (Size == SIZEOF_LONG) {
+            stype = type_ulong;
+        } else {
+            stype = ltype; UseReg = 0;
         }
         if (UseReg) {
             PushAddr (Expr);
         } else {
             ED_MakeRVal (Expr);
             LoadExpr (CF_NONE, Expr);
-            g_push (CF_PTR | CF_UNSIGNED, 0);
+            g_push (CFIntVal () | CF_UNSIGNED, 0);
         }
 
         /* Get the expression on the right of the '=' into the primary */
@@ -131,10 +135,10 @@ void Assignment (ExprDesc* Expr)
                 LoadExpr (CF_NONE, &Expr2);
 
                 /* Push the address (or whatever is in ax in case of errors) */
-                g_push (CF_PTR | CF_UNSIGNED, 0);
+                g_push (CFIntVal () | CF_UNSIGNED, 0);
 
                 /* Load the size of the struct into the primary */
-                g_getimmed (CF_INT | CF_UNSIGNED | CF_CONST, CheckedSizeOf (ltype), 0);
+                g_getimmed (CFIntVal () | CF_UNSIGNED | CF_CONST, CheckedSizeOf (ltype), 0);
 
                 /* Call the memcpy function */
                 g_call (CF_FIXARGC, Func_memcpy, 4);
@@ -154,7 +158,7 @@ void Assignment (ExprDesc* Expr)
                 /* Print a diagnostic */
                 Error ("Structs of this size are not supported");
                 /* Adjust the stack so we won't run in an internal error later */
-                pop (CF_PTR);
+                pop (CFIntVal ());
             }
 
         }
