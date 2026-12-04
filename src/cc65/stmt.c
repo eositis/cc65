@@ -276,6 +276,15 @@ static void WhileStatement (void)
     /* Test the loop condition */
     TestInParens (LoopLabel, 1);
 
+    /* The 65816 conditional jump helpers define their skip label at the very
+    ** end of the test code. Commit such pending labels to the code stream
+    ** now, so they are part of the condition code that gets moved to the
+    ** loop end below. Left in the label pool, the skip label would attach to
+    ** the first instruction of the loop body instead, turning the skip
+    ** branch into a jump back into the loop body (endless loop).
+    */
+    g_flushcodelabels ();
+
     /* Remember the end of the condition evaluation code */
     GetCodePos (&CondCodeEnd);
 

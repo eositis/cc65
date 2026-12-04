@@ -2056,28 +2056,22 @@ unsigned OptPrecalc (CodeSeg* S)
 
             case OP65_ADC:
             case OP65_SBC:
-                /* If this is an operation with an immediate operand of zero,
-                ** and the register is zero, the operation won't give us any
-                ** results we don't already have (including the flags), so
-                ** remove it. Something like this is generated as a result of
-                ** a compare where parts of the values are known to be zero.
-                ** The only situation where we need to leave things as they are
-                ** is when V flag is being tested in the next instruction,
-                ** because ADC/SBC #0 always clears it.
+                /* An operation with an immediate operand of zero cannot be
+                ** removed even when A is known to be zero: ADC #0 computes
+                ** A+C and SBC #0 computes A-!C, so the result depends on the
+                ** incoming carry flag, which is not tracked here. The C flag
+                ** written by the instruction may also feed a carry chain.
+                ** Leave both instructions alone.
                 */
-                if (In->RegA == 0 && CE_IsKnownImm (E, 0x00) &&
-                    (E = CS_GetEntry (S, I + 1))             &&
-                    E->OPC != OP65_BVC                       &&
-                    E->OPC != OP65_BVS ) {
-                    /* 0-0 or 0+0 -> remove */
-                    CS_DelEntry (S, I);
-                    ++Changes;
-                }
                 break;
 
             case OP65_AND:
-                if (CE_IsKnownImm (E, 0xFF)) {
-                    /* AND with 0xFF, remove */
+                if (CE_IsKnownImm (E, 0xFF) && CPU != CPU_65816) {
+                    /* AND with 0xFF, remove. This is only a no-op with an
+                    ** 8-bit accu: with A16, and #$00FF clears bits 8..15,
+                    ** which is how char loads keep a stale high slot byte
+                    ** out of the value. Never remove it on the 65816.
+                    */
                     CS_DelEntry (S, I);
                     ++Changes;
                 } else if (CE_IsKnownImm (E, 0x00)) {
@@ -2098,8 +2092,11 @@ unsigned OptPrecalc (CodeSeg* S)
                     /* ORA with zero, remove */
                     CS_DelEntry (S, I);
                     ++Changes;
-                } else if (CE_IsKnownImm (E, 0xFF)) {
-                    /* ORA with 0xFF, replace by lda #$ff */
+                } else if (CE_IsKnownImm (E, 0xFF) && CPU != CPU_65816) {
+                    /* ORA with 0xFF, replace by lda #$ff. With A16,
+                    ** ora #$00FF keeps bits 8..15 while lda #$00FF clears
+                    ** them, so this rewrite is 8-bit-only.
+                    */
                     Arg = MakeHexArg (0xFF);
                 } else if (RegValIsKnown (Out->RegA)) {
                     /* Accu AND zp with known contents */

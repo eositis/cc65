@@ -9,6 +9,11 @@
 ; this one routine. The result comes back in A (low) and X (high); the
 ; caller cleans the left hand side off the stack (ply, ply) itself.
 ;
+; Scratch follows the runtime window of the data page map in crt0.s:
+; $C0..$DF belong to the runtime library, $E0..$EF to the compiler. The
+; routines below never touch the compiler window, so a library call can
+; not clobber a saved primary register (g_save) or swap staging.
+;
 
         .setcpu "65816"
         .p816
@@ -20,30 +25,30 @@
         .segment "CODE"
 
 __mul32:
-        sta     $00E0           ; rhs low word
-        stx     $00E2           ; rhs high word
+        sta     $00C0           ; rhs low word
+        stx     $00C2           ; rhs high word
         lda     $3,s            ; lhs low word
-        sta     $00E4
+        sta     $00C4
         lda     $5,s            ; lhs high word
-        sta     $00E6
+        sta     $00C6
         lda     #$0000
-        sta     $00E8           ; accumulator low word
-        sta     $00EA           ; accumulator high word
+        sta     $00C8           ; accumulator low word
+        sta     $00CA           ; accumulator high word
         ldx     #$0020          ; 32 shift/add steps
-@LLoop: lsr     $00E0           ; rhs >>= 1 across both words
-        ror     $00E2
-        bcc     @LSkip
-        clc
-        lda     $00E8
-        adc     $00E4
-        sta     $00E8
-        lda     $00EA
-        adc     $00E6
-        sta     $00EA           ; addend: acc += lhs
-@LSkip: asl     $00E4           ; lhs <<= 1 across both words
-        rol     $00E6
+@LLoop: lsr     $00C2           ; rhs >>= 1 across both words; with 16
+        ror     $00C0           ; bit accumulators the chain must run
+        bcc     @LSkip          ; from the high word down to the low
+        clc                     ; one, so C carries the tested rhs bit
+        lda     $00C8
+        adc     $00C4
+        sta     $00C8
+        lda     $00CA
+        adc     $00C6
+        sta     $00CA           ; addend: acc += lhs
+@LSkip: asl     $00C4           ; lhs <<= 1: a left shift chains the
+        rol     $00C6           ; other way, low word first
         dex
         bne     @LLoop
-        lda     $00E8           ; result low word
-        ldx     $00EA           ; result high word
+        lda     $00C8           ; result low word
+        ldx     $00CA           ; result high word
         rts

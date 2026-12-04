@@ -954,6 +954,17 @@ unsigned OptSize2 (CodeSeg* S)
     unsigned Changes = 0;
     unsigned I;
 
+    /* The 65816 target runs with 16-bit accumulator and index registers and
+    ** 16-bit immediates. The value-equality tests against In->RegA/RegX/
+    ** RegY and the (short) truncation of immediate values below assume the
+    ** 8-bit 6502 semantics (e.g. a $FFFF immediate matches a register value
+    ** of -1), which turns register transfers into silent miscompilations on
+    ** this CPU. Skip the pass entirely for the 65816.
+    */
+    if (CPU == CPU_65816) {
+        return 0;
+    }
+
     /* Walk over the entries */
     I = 0;
     while (I < CS_GetEntryCount (S)) {

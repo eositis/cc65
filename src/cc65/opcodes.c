@@ -690,7 +690,19 @@ unsigned GetInsnSize (opc_t OPC, am_t AM)
     switch (AM) {
         case AM65_IMP:     return 1;
         case AM65_ACC:     return 1;
-        case AM65_IMM:     return 2;
+        case AM65_IMM:
+            /* The 65816 code generator runs the CPU with M = 0, so the
+            ** immediate operands it emits are 16 bit wide and take three
+            ** bytes. REP and SEP are the exceptions: they always take an
+            ** 8 bit immediate operand and are therefore two bytes long.
+            */
+            if (CPU == CPU_65816) {
+                if (OPC == OP65816_REP || OPC == OP65816_SEP) {
+                    return 2;
+                }
+                return 3;
+            }
+            return 2;
         case AM65_ZP:      return 2;
         case AM65_ZPX:     return 2;
         case AM65_ABS:     return 3;
@@ -699,8 +711,11 @@ unsigned GetInsnSize (opc_t OPC, am_t AM)
         case AM65_ZPX_IND: return 2;
         case AM65_ZP_INDY: return 2;
         case AM65_ZP_IND:  return 2;
-        case AM65816_STACK: return 1;
-        case AM65816_STACKY: return 1;
+        /* Stack relative instructions consist of the opcode plus one
+        ** operand byte, so they are always two bytes long.
+        */
+        case AM65816_STACK: return 2;
+        case AM65816_STACKY: return 2;
         default:
             Internal ("Invalid addressing mode");
             return 0;
@@ -722,6 +737,10 @@ unsigned char GetAMUseInfo (am_t AM)
         case AM65_ABSY:    return REG_Y;
         case AM65_ZPX_IND: return REG_X;
         case AM65_ZP_INDY: return REG_Y;
+        /* 65816: ($dir,s),y is parsed as AM65816_STACKY and indexes with Y;
+        ** plain $dir,s (AM65816_STACK) needs no index register.
+        */
+        case AM65816_STACKY: return REG_Y;
         default:           return REG_NONE;
     }
 }

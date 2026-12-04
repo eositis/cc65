@@ -9,6 +9,9 @@
 ; drops the left hand side itself (ply), so the value is left on the
 ; stack untouched here.
 ;
+; Scratch follows the runtime window ($C0..$DF) of the data page map in
+; crt0.s; the compiler window ($E0..$EF) is never touched.
+;
 
         .setcpu "65816"
         .p816
@@ -20,20 +23,20 @@
         .segment "CODE"
 
 __mul16:
-        sta     $00E2           ; right hand side
+        sta     $00C0           ; right hand side
         lda     $3,s            ; left hand side from the caller's frame
-        sta     $00E4
+        sta     $00C4
         lda     #$0000
-        sta     $00E6           ; accumulator = 0
+        sta     $00C8           ; accumulator = 0
         ldy     #$0010          ; 16 shift/add steps
-@LLoop: lsr     $00E2           ; shift out the next rhs bit into C
+@LLoop: lsr     $00C0           ; shift out the next rhs bit into C
         bcc     @LSkip
         clc
-        lda     $00E6
-        adc     $00E4
-        sta     $00E6           ; addend: acc += lhs
-@LSkip: asl     $00E4           ; lhs <<= 1
+        lda     $00C8
+        adc     $00C4
+        sta     $00C8           ; addend: acc += lhs
+@LSkip: asl     $00C4           ; lhs <<= 1
         dey
         bne     @LLoop
-        lda     $00E6           ; low word of the product
+        lda     $00C8           ; low word of the product
         rts

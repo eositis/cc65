@@ -41,6 +41,7 @@
 #include "anonname.h"
 #include "asmlabel.h"
 #include "codegen.h"
+#include "cpu.h"
 #include "declare.h"
 #include "error.h"
 #include "expr.h"
@@ -188,6 +189,16 @@ static void ParseAutoDecl (Declaration* Decl)
 
     /* Get the size of the variable */
     unsigned Size = SizeOf (Decl->Type);
+
+    if (CPU == CPU_65816 && Size == 1) {
+        /* The 65816 pushes and pulls in 16 bit units, so a char occupies a
+        ** two byte slot on the hardware stack. Reserve the same amount that
+        ** the push will actually allocate, otherwise the symbol offset and
+        ** the physical slot drift apart by one byte. sizeofarg () reports
+        ** the same 2 bytes for CF_CHAR on this CPU.
+        */
+        Size = 2;
+    }
 
     /* Check if this is a variable on the stack or in static memory */
     if (IS_Get (&StaticLocals) == 0) {

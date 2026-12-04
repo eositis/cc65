@@ -141,6 +141,9 @@ void g_segname (segment_t Seg);
 void g_defcodelabel (unsigned label);
 /* Define a local code label */
 
+void g_flushcodelabels (void);
+/* Commit pending labels from the label pool to the code stream */
+
 void g_defdatalabel (unsigned label);
 /* Define a local data label */
 

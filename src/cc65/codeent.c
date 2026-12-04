@@ -39,6 +39,7 @@
 /* common */
 #include "chartype.h"
 #include "check.h"
+#include "cpu.h"
 #include "debugflag.h"
 #include "xmalloc.h"
 #include "xsprintf.h"
@@ -645,13 +646,13 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_DEA:
             if (RegValIsKnown (In->RegA)) {
-                Out->RegA = (In->RegA - 1) & 0xFF;
+                Out->RegA = (In->RegA - 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
         case OP65_DEC:
             if (E->AM == AM65_ACC && RegValIsKnown (In->RegA)) {
-                Out->RegA = (In->RegA - 1) & 0xFF;
+                Out->RegA = (In->RegA - 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             } else if (E->AM == AM65_ZP) {
                 switch (GetKnownReg (E->Chg & REG_ZP, In)) {
                     case REG_TMP1:
@@ -678,13 +679,13 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_DEX:
             if (RegValIsKnown (In->RegX)) {
-                Out->RegX = (In->RegX - 1) & 0xFF;
+                Out->RegX = (In->RegX - 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
         case OP65_DEY:
             if (RegValIsKnown (In->RegY)) {
-                Out->RegY = (In->RegY - 1) & 0xFF;
+                Out->RegY = (In->RegY - 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
@@ -721,13 +722,13 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_INA:
             if (RegValIsKnown (In->RegA)) {
-                Out->RegA = (In->RegA + 1) & 0xFF;
+                Out->RegA = (In->RegA + 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
         case OP65_INC:
             if (E->AM == AM65_ACC && RegValIsKnown (In->RegA)) {
-                Out->RegA = (In->RegA + 1) & 0xFF;
+                Out->RegA = (In->RegA + 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             } else if (E->AM == AM65_ZP) {
                 switch (GetKnownReg (E->Chg & REG_ZP, In)) {
                     case REG_TMP1:
@@ -754,13 +755,13 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_INX:
             if (RegValIsKnown (In->RegX)) {
-                Out->RegX = (In->RegX + 1) & 0xFF;
+                Out->RegX = (In->RegX + 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
         case OP65_INY:
             if (RegValIsKnown (In->RegY)) {
-                Out->RegY = (In->RegY + 1) & 0xFF;
+                Out->RegY = (In->RegY + 1) & (CPU == CPU_65816? 0xFFFF : 0xFF);
             }
             break;
 
@@ -858,7 +859,12 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_LDA:
             if (CE_IsConstImm (E)) {
-                Out->RegA = (unsigned char) E->Num;
+                /* On the 65816, immediate loads are 16-bit in M16 mode. The
+                ** register value is kept as a short; values with bit 15 set
+                ** are negative and thus read as unknown (conservative), while
+                ** values <= 0x7FFF are tracked exactly.
+                */
+                Out->RegA = (CPU == CPU_65816? (short) E->Num : (unsigned char) E->Num);
             } else if (E->AM == AM65_ZP) {
                 switch (GetKnownReg (E->Use & REG_ZP, In)) {
                     case REG_TMP1:
@@ -888,7 +894,7 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_LDX:
             if (CE_IsConstImm (E)) {
-                Out->RegX = (unsigned char) E->Num;
+                Out->RegX = (CPU == CPU_65816? (short) E->Num : (unsigned char) E->Num);
             } else if (E->AM == AM65_ZP) {
                 switch (GetKnownReg (E->Use & REG_ZP, In)) {
                     case REG_TMP1:
@@ -918,7 +924,7 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_LDY:
             if (CE_IsConstImm (E)) {
-                Out->RegY = (unsigned char) E->Num;
+                Out->RegY = (CPU == CPU_65816? (short) E->Num : (unsigned char) E->Num);
             } else if (E->AM == AM65_ZP) {
                 switch (GetKnownReg (E->Use & REG_ZP, In)) {
                     case REG_TMP1:
@@ -1325,6 +1331,32 @@ void CE_GenRegInfo (CodeEntry* E, RegContents* InputRegs)
 
         case OP65_TYA:
             Out->RegA = In->RegY;
+            break;
+
+        case OP65816_SEP:
+        case OP65816_REP:
+            /* Mode switch (M/X flag): known register values become
+            ** unreliable because the registers keep stale upper bytes.
+            */
+            Out->RegA = UNKNOWN_REGVAL;
+            Out->RegX = UNKNOWN_REGVAL;
+            Out->RegY = UNKNOWN_REGVAL;
+            break;
+
+        case OP65816_XBA:
+            /* Swap low and high byte of A: any known value becomes
+            ** unreliable in the general case.
+            */
+            Out->RegA = UNKNOWN_REGVAL;
+            break;
+
+        case OP65816_TSC:
+            /* A is loaded from the stack pointer, which is not tracked. */
+            Out->RegA = UNKNOWN_REGVAL;
+            break;
+
+        case OP65816_TCS:
+            /* Modifies S only; registers are unchanged. */
             break;
 
         default:
