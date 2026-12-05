@@ -1349,6 +1349,183 @@ static void UCGS_CharLd (unsigned Flags)
     g_defcodelabel (LEnd);
 }
 
+
+/* Comparison codes for UCGS_Compare. */
+#define UCGS_CMP_EQ     0
+#define UCGS_CMP_NE     1
+#define UCGS_CMP_LT     2
+#define UCGS_CMP_LE     3
+#define UCGS_CMP_GT     4
+#define UCGS_CMP_GE     5
+
+static void UCGS_Compare (unsigned flags, unsigned long val, unsigned char Cmp)
+/* Compare for the ucgs target. With CF_CONST the left hand side sits in
+** the primary register and val is the right hand side; without it the
+** left hand side occupies the four byte slot at [SSP] and the primary
+** is the right hand side, because the core pushes the lhs before the
+** rhs is evaluated. Every value arrives fully extended, so every type
+** compares as a plain 32 bit operand pair. Ordering compares flip the
+** sign bit of both operands and finish as unsigned compares; the flip
+** runs through the proven DP memory form of eor because the immediate
+** form is unavailable on this core, and for constants it folds into
+** the immediates. The result materializes as a fully extended 0/1 with
+** flags describing that value, satisfying the ED_TestDone contract.
+*/
+{
+    char LoCmp [24];
+    char HiCmp [24];
+    const char* LhsLo;
+    const char* LhsHi;
+    unsigned LTrue = GetLocalLabel ();
+    unsigned LFalse = GetLocalLabel ();
+    unsigned LDone = GetLocalLabel ();
+    unsigned LWord = GetLocalLabel ();
+    int IsConst = (flags & CF_CONST) != 0;
+    int Ordered = (Cmp != UCGS_CMP_EQ && Cmp != UCGS_CMP_NE);
+    int Signed = Ordered && (flags & CF_UNSIGNED) == 0;
+    unsigned RhsLo = (unsigned) (val & 0xFFFF);
+    unsigned RhsHi = (unsigned) ((val >> 16) & 0xFFFF);
+
+    /* Park the primary: it holds the lhs for constant compares and the
+    ** rhs otherwise.
+    */
+    AddCodeLine ("sta $EE");
+    AddCodeLine ("stx $F0");
+
+    if (IsConst) {
+        LhsLo = "$EE";
+        LhsHi = "$F0";
+    } else {
+        /* Copy both halves of the lhs slot into scratch cells the
+        ** compare can read at leisure.
+        */
+        UCGS_Stage (0);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $C0");
+        UCGS_Stage (2);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $C2");
+        LhsLo = "$C0";
+        LhsHi = "$C2";
+    }
+
+    if (Signed) {
+        if (!IsConst) {
+            AddCodeLine ("lda #$8000");
+            AddCodeLine ("eor $C0");
+            AddCodeLine ("sta $C0");
+            AddCodeLine ("lda #$8000");
+            AddCodeLine ("eor $C2");
+            AddCodeLine ("sta $C2");
+        }
+        AddCodeLine ("lda #$8000");
+        AddCodeLine ("eor $EE");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$8000");
+        AddCodeLine ("eor $F0");
+        AddCodeLine ("sta $F0");
+        RhsLo ^= 0x8000;
+        RhsHi ^= 0x8000;
+    }
+
+    if (IsConst) {
+        xsprintf (LoCmp, sizeof (LoCmp), "cmp #$%04X", RhsLo);
+        xsprintf (HiCmp, sizeof (HiCmp), "cmp #$%04X", RhsHi);
+    } else {
+        xsprintf (LoCmp, sizeof (LoCmp), "cmp $EE");
+        xsprintf (HiCmp, sizeof (HiCmp), "cmp $F0");
+    }
+
+    if (Ordered) {
+
+        /* High word first: anything but equal decides the result, only
+        ** equal hands over to the low word.
+        */
+        AddCodeLine ("lda %s", LhsHi);
+        AddCodeLine ("%s", HiCmp);
+        AddCodeLine ("beq %s", LocalLabelName (LWord));
+        if (Cmp == UCGS_CMP_LT || Cmp == UCGS_CMP_LE) {
+            AddCodeLine ("bcc %s", LocalLabelName (LTrue));
+        } else {
+            AddCodeLine ("bcs %s", LocalLabelName (LTrue));
+        }
+        AddCodeLine ("jmp %s", LocalLabelName (LFalse));
+        g_defcodelabel (LWord);
+        AddCodeLine ("lda %s", LhsLo);
+        AddCodeLine ("%s", LoCmp);
+        switch (Cmp) {
+            case UCGS_CMP_LT:
+                AddCodeLine ("bcc %s", LocalLabelName (LTrue));
+                break;
+            case UCGS_CMP_LE:
+                AddCodeLine ("bcc %s", LocalLabelName (LTrue));
+                AddCodeLine ("beq %s", LocalLabelName (LTrue));
+                break;
+            case UCGS_CMP_GT:
+                AddCodeLine ("beq %s", LocalLabelName (LFalse));
+                AddCodeLine ("bcs %s", LocalLabelName (LTrue));
+                break;
+            default:  /* GE: carry after the compare means greater or equal */
+                AddCodeLine ("bcs %s", LocalLabelName (LTrue));
+                break;
+        }
+        AddCodeLine ("jmp %s", LocalLabelName (LFalse));
+
+    } else if (IsConst) {
+
+        AddCodeLine ("lda $EE");
+        AddCodeLine ("%s", LoCmp);
+        AddCodeLine (Cmp == UCGS_CMP_EQ? "bne %s" : "beq %s",
+                     LocalLabelName (LFalse));
+        AddCodeLine ("lda $F0");
+        AddCodeLine ("%s", HiCmp);
+        AddCodeLine (Cmp == UCGS_CMP_EQ? "bne %s" : "beq %s",
+                     LocalLabelName (LFalse));
+
+    } else {
+
+        /* Xor both words and merge; the combination is zero exactly
+        ** when the operands are equal. The slot free clobbers the
+        ** flags, so the merged word parks in scratch until it can
+        ** drive the materialization after the free.
+        */
+        AddCodeLine ("lda $C0");
+        AddCodeLine ("eor $EE");
+        AddCodeLine ("sta $C0");
+        AddCodeLine ("lda $C2");
+        AddCodeLine ("eor $F0");
+        AddCodeLine ("ora $C0");
+        AddCodeLine ("sta $C4");
+        UCGS_AddSSP (sizeofarg (flags));
+        pop (flags);
+        AddCodeLine ("lda $C4");
+        AddCodeLine (Cmp == UCGS_CMP_EQ? "bne %s" : "beq %s",
+                     LocalLabelName (LFalse));
+    }
+
+    /* Materialize the fully extended boolean. The final load of A
+    ** re-establishes the flags for the produced value.
+    */
+    AddCodeLine ("jmp %s", LocalLabelName (LDone));
+    g_defcodelabel (LFalse);
+    AddCodeLine ("lda #$0000");
+    AddCodeLine ("ldx #$0000");
+    AddCodeLine ("jmp %s", LocalLabelName (LDone));
+    g_defcodelabel (LTrue);
+    AddCodeLine ("lda #$0001");
+    AddCodeLine ("ldx #$0000");
+    g_defcodelabel (LDone);
+
+    if (!IsConst && Ordered) {
+        /* Free the lhs slot after materializing; the adjust parks and
+        ** reloads A through $F0, which re-flags the result value and
+        ** leaves X untouched.
+        */
+        UCGS_AddSSP (sizeofarg (flags));
+        pop (flags);
+    }
+}
+
 static void UCGS_CharSt (void)
 /* Store the low byte of $EE as the byte at the address in the cell,
 ** merging with the untouched lane of the aligned halfword.
@@ -5510,7 +5687,7 @@ void g_add (unsigned flags, unsigned long val)
                 UCGS_LdA (0);
                 AddCodeLine ("clc");
                 AddCodeLine ("adc $F6");
-                UCGS_AddSSP (2);
+                UCGS_AddSSP (4);
                 pop (CF_CHAR);
             }
             g_regchar (flags);
@@ -5650,7 +5827,7 @@ void g_sub (unsigned flags, unsigned long val)
                 UCGS_LdA (0);
                 AddCodeLine ("sec");
                 AddCodeLine ("sbc $F6");
-                UCGS_AddSSP (2);
+                UCGS_AddSSP (4);
                 pop (CF_CHAR);
             }
             g_regchar (flags);
@@ -7725,6 +7902,11 @@ void g_dec (unsigned flags, unsigned long val)
 void g_eq (unsigned flags, unsigned long val)
 /* Test for equal */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_EQ);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Result is an integer 0/1 in the primary register, with condition
         ** codes valid for testing that value (ED_TestDone contract).
@@ -7842,6 +8024,11 @@ void g_eq (unsigned flags, unsigned long val)
 void g_ne (unsigned flags, unsigned long val)
 /* Test for not equal */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_NE);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Result is an integer 0/1 in the primary register, with condition
         ** codes valid for testing that value (ED_TestDone contract).
@@ -7986,6 +8173,11 @@ void g_ne (unsigned flags, unsigned long val)
 void g_lt (unsigned flags, unsigned long val)
 /* Test for less than */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_LT);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Set carry on greater or equal, signed compares invert the sign bit
         ** of both operands to use the unsigned carry. Materialize 0/1.
@@ -8232,6 +8424,11 @@ void g_lt (unsigned flags, unsigned long val)
 void g_le (unsigned flags, unsigned long val)
 /* Test for less than or equal to */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_LE);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Result is true when the difference is negative (carry clear after
         ** the subtract chain) or zero. Signed compares invert the sign bit
@@ -8436,6 +8633,11 @@ void g_le (unsigned flags, unsigned long val)
 void g_gt (unsigned flags, unsigned long val)
 /* Test for greater than */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_GT);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Result is true when the difference is positive and not zero.
         ** Signed compares invert the sign bit of both operands to use the
@@ -8656,6 +8858,11 @@ void g_gt (unsigned flags, unsigned long val)
 void g_ge (unsigned flags, unsigned long val)
 /* Test for greater than or equal to */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_Compare (flags, val, UCGS_CMP_GE);
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Set carry on greater or equal, signed compares invert the sign bit
         ** of both operands to use the unsigned carry. Materialize 0/1.
