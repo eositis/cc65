@@ -278,6 +278,16 @@ unsigned sizeofarg (unsigned flags)
     switch (flags & CF_TYPEMASK) {
 
         case CF_CHAR:
+            if (Target == TGT_UCGS) {
+                /* The frozen ucgs ABI widens every expression slot to
+                ** 32 bits: a char value sits sign or zero extended in
+                ** a four byte slot, because consumers reach operands
+                ** through the CF_LONG class (int is remapped there)
+                ** and pop four bytes. Push and pop must agree, so all
+                ** slot arithmetic for the narrow types reports four.
+                */
+                return 4;
+            }
             if (CPU == CPU_65816) {
                 return 2;
             } else {
@@ -285,7 +295,7 @@ unsigned sizeofarg (unsigned flags)
             }
 
         case CF_INT:
-            return 2;
+            return (Target == TGT_UCGS)? 4 : 2;
 
         case CF_LONG:
             return 4;
@@ -983,6 +993,45 @@ static void UCGS_AddSSP (int Delta)
     }
     AddCodeLine ("sta $E6");
 }
+
+/* ------------------------------------------------------------------
+** Bitwise binary helper for ucgs. The primary register arrives with
+** the left hand side; a non-constant right hand side sits in the slot
+** that the core already pushed at [SSP]. Bitwise operations carry no
+** carry semantics, so the halves merge independently and the staging
+** cell may clobber C between halves. Immediate forms of ora, and and
+** eor have never been proven on this core, so constants travel through
+** the same direct page memory operand class as everything else.
+*/
+static void UCGS_BitOp (unsigned flags, unsigned long val, const char* Op)
+{
+    AddCodeLine ("sta $EE");
+    AddCodeLine ("stx $F0");
+    if (flags & CF_CONST) {
+        AddCodeLine ("lda #$%04X", (unsigned short) val);
+        AddCodeLine ("%s $EE", Op);
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+        AddCodeLine ("%s $F0", Op);
+        AddCodeLine ("tax");
+    } else {
+        UCGS_Stage (0);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("%s $EE", Op);
+        AddCodeLine ("sta $EE");
+        UCGS_Stage (2);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("%s $F0", Op);
+        AddCodeLine ("tax");
+        UCGS_AddSSP (sizeofarg (flags));
+        pop (flags);
+    }
+    AddCodeLine ("lda $EE");
+    if ((flags & CF_TYPEMASK) == CF_CHAR) {
+        g_regchar (flags);
+    }
+}
+
 
 static void UCGS_StaticCell (const char* L)
 /* Point $EA/$EC at static symbol expression L. uC-GS statics always live
@@ -2215,6 +2264,15 @@ void g_putind (unsigned Flags, unsigned Offs)
 void g_toslong (unsigned flags)
 /* Make sure, the value on TOS is a long. Convert if necessary */
 {
+    if (Target == TGT_UCGS) {
+        /* Frozen slots already store sign or zero extended values
+        ** across four bytes, so every narrow type on the stack sits in
+        ** long form; there is nothing to widen and no bookkeeping to
+        ** change. The 816 path below replays hardware stack traffic
+        ** and would corrupt the software frame and the call pointer.
+        */
+        return;
+    }
     if (CPU == CPU_65816) {
         /* The value on TOS is a 16 bit word at $1,s. Push one more word
         ** with the sign/zero extension; the long then occupies the four
@@ -2291,6 +2349,12 @@ void g_toslong (unsigned flags)
 void g_tosint (unsigned flags)
 /* Make sure, the value on TOS is an int. Convert if necessary */
 {
+    if (Target == TGT_UCGS) {
+        /* Slots are four bytes holding fully extended values, which
+        ** are already valid ints on this target.
+        */
+        return;
+    }
     if (CPU == CPU_65816) {
         /* Drop the high word of the long on TOS and hand the low word
         ** to the primary register.
@@ -2369,6 +2433,12 @@ static void g_regchar (unsigned Flags)
 void g_regint (unsigned Flags)
 /* Make sure, the value in the primary register an int. Convert if necessary */
 {
+    if (Target == TGT_UCGS) {
+        /* Integers are four bytes wide, so the primary register is
+        ** already an int and truncation would be wrong.
+        */
+        return;
+    }
     switch (Flags & CF_TYPEMASK) {
 
         case CF_CHAR:
@@ -2392,6 +2462,13 @@ void g_regint (unsigned Flags)
 void g_reglong (unsigned Flags)
 /* Make sure, the value in the primary register a long. Convert if necessary */
 {
+    if (Target == TGT_UCGS) {
+        /* The primary register carries the 32 bit form: low half in A,
+        ** sign or zero extension replicated in X. Narrow values keep
+        ** that invariant through every load and g_regchar pass.
+        */
+        return;
+    }
     if (CPU == CPU_65816) {
         /* A holds the low word and stays untouched; X receives the
         ** sign/zero extension into the high word.
@@ -4584,21 +4661,21 @@ void g_push (unsigned flags, unsigned long val)
         ** by the same rules as g_putlocal.
         */
         if (flags & CF_CONST) {
-            if ((flags & CF_TYPEMASK) == CF_LONG) {
+            if ((flags & CF_TYPEMASK) == CF_FLOAT) {
+                typeerror (flags);
+            } else {
+                /* Every value class occupies a four byte slot. For the
+                ** narrow types g_getimmed produces the sign or zero
+                ** extended 32 bit form in the primary register, so the
+                ** slot content is the promoted value.
+                */
                 g_getimmed (flags, val, 0);
                 UCGS_Push4 ();
-            } else if ((flags & CF_TYPEMASK) == CF_INT || (flags & CF_TYPEMASK) == CF_CHAR) {
-                g_getimmed (flags | CF_FORCECHAR * 0, val, 0);
-                UCGS_Push2 ();
-            } else {
-                typeerror (flags);
             }
         } else {
             switch (flags & CF_TYPEMASK) {
                 case CF_CHAR:
                 case CF_INT:
-                    UCGS_Push2 ();
-                    break;
                 case CF_LONG:
                     UCGS_Push4 ();
                     break;
@@ -5880,6 +5957,15 @@ void g_mod (unsigned flags, unsigned long val)
 void g_or (unsigned flags, unsigned long val)
 /* Primary = TOS | Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Half-parallel merge: low halves first, then the slot restage
+        ** plus two for the high halves. The helper frees the operand
+        ** slot through the software stack pointer and pops the core
+        ** bookkeeping; the result returns in the primary register.
+        */
+        UCGS_BitOp (flags, val, "ora");
+        return;
+    }
     if (CPU == CPU_65816) {
         if ((flags & CF_TYPEMASK) == CF_CHAR) {
             if (flags & CF_CONST) {
@@ -6004,6 +6090,15 @@ void g_or (unsigned flags, unsigned long val)
 void g_xor (unsigned flags, unsigned long val)
 /* Primary = TOS ^ Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Half-parallel merge: low halves first, then the slot restage
+        ** plus two for the high halves. The helper frees the operand
+        ** slot through the software stack pointer and pops the core
+        ** bookkeeping; the result returns in the primary register.
+        */
+        UCGS_BitOp (flags, val, "eor");
+        return;
+    }
     if (CPU == CPU_65816) {
         if ((flags & CF_TYPEMASK) == CF_CHAR) {
             if (flags & CF_CONST) {
@@ -6125,6 +6220,15 @@ void g_xor (unsigned flags, unsigned long val)
 void g_and (unsigned Flags, unsigned long Val)
 /* Primary = TOS & Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Half-parallel merge: low halves first, then the slot restage
+        ** plus two for the high halves. The helper frees the operand
+        ** slot through the software stack pointer and pops the core
+        ** bookkeeping; the result returns in the primary register.
+        */
+        UCGS_BitOp (Flags, Val, "and");
+        return;
+    }
     if (CPU == CPU_65816) {
         if ((Flags & CF_TYPEMASK) == CF_CHAR) {
             if (Flags & CF_CONST) {
