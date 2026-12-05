@@ -57,6 +57,7 @@
 #include "global.h"
 #include "segments.h"
 #include "stackptr.h"
+#include "target.h"
 #include "stdfunc.h"
 #include "textseg.h"
 #include "util.h"
@@ -863,6 +864,370 @@ void g_getimmed (unsigned Flags, unsigned long Val, long Offs)
 
 
 
+static void g_regchar (unsigned Flags);
+
+/* ------------------------------------------------------------------------ */
+/* uC-GS target (ucgs) code generation helpers.                             */
+/*                                                                          */
+/* The ucgs target runs a 65C02-flavoured core (no width flags, no stack-   */
+/* relative addressing for C data): the C frame lives on a software stack   */
+/* pointer at DP $E4 (lo16) / $E6 (bank). Slots are addressed through the   */
+/* 24-bit pointer cell $EA (lo16) / $EC (bank): the .byt forms below are    */
+/* the core's direct-page cell load ($A7, 16-bit) and store ($87,      */
+/* 16-bit); ca65 has no mnemonics for them, hence raw bytes. The DP scratch */
+/* budget for this target is $EA..$FF (libsrc/ucgs/crt0.s owns the map).    */
+/* ------------------------------------------------------------------------ */
+
+static void UCGS_Stage (int Offs)
+/* Store SSP + Offs into the address cell $EA/$EC. */
+{
+    AddCodeLine ("lda $E4");
+    AddCodeLine ("clc");
+    if (Offs > 0) {
+        AddCodeLine ("adc #$%04X", (unsigned) Offs & 0xFFFF);
+    } else if (Offs < 0) {
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc #$%04X", (unsigned) (-Offs) & 0xFFFF);
+    }
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda $E6");
+    if (Offs > 0) {
+        AddCodeLine ("adc #$0000");
+    } else if (Offs < 0) {
+        AddCodeLine ("sbc #$0000");
+    }
+    AddCodeLine ("sta $EC");
+}
+
+static void UCGS_LdA (int Offs)
+/* Load the 16-bit slot at SSP + Offs into A (sets N/Z). */
+{
+    UCGS_Stage (Offs);
+    AddCodeLine ("jsr __ldcell");
+}
+
+static void UCGS_StA (int Offs)
+/* Store A into the 16-bit slot at SSP + Offs. */
+{
+    AddCodeLine ("sta $EE");
+    UCGS_Stage (Offs);
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("jsr __stcell");
+}
+
+static void UCGS_StX (int Offs)
+/* Store X into the 16-bit slot at SSP + Offs. */
+{
+    AddCodeLine ("stx $F0");
+    UCGS_Stage (Offs);
+    AddCodeLine ("lda $F0");
+    AddCodeLine ("jsr __stcell");
+}
+
+static void UCGS_Push2 (void)
+/* Push the 16-bit value in A into a 2 byte slot. */
+{
+    AddCodeLine ("sta $EE");
+    AddCodeLine ("lda $E4");
+    AddCodeLine ("sec");
+    AddCodeLine ("sbc #$0002");
+    AddCodeLine ("sta $E4");
+    AddCodeLine ("lda $E6");
+    AddCodeLine ("sbc #$0000");
+    AddCodeLine ("sta $E6");
+    UCGS_Stage (0);
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("jsr __stcell");
+}
+
+static void UCGS_Push4 (void)
+/* Push A:X as a 32-bit value into a 4 byte slot. */
+{
+    AddCodeLine ("sta $EE");
+    AddCodeLine ("stx $F0");
+    AddCodeLine ("lda $E4");
+    AddCodeLine ("sec");
+    AddCodeLine ("sbc #$0004");
+    AddCodeLine ("sta $E4");
+    AddCodeLine ("lda $E6");
+    AddCodeLine ("sbc #$0000");
+    AddCodeLine ("sta $E6");
+    UCGS_Stage (0);
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("jsr __stcell");
+    UCGS_Stage (2);
+    AddCodeLine ("lda $F0");
+    AddCodeLine ("jsr __stcell");
+}
+
+static void UCGS_AddSSP (int Delta)
+/* SSP += Delta (positive frees space). */
+{
+    if (Delta == 0) {
+        return;
+    }
+    AddCodeLine ("lda $E4");
+    if (Delta > 0) {
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned) Delta & 0xFFFF);
+    } else {
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc #$%04X", (unsigned) (-Delta) & 0xFFFF);
+    }
+    AddCodeLine ("sta $E4");
+    AddCodeLine ("lda $E6");
+    if (Delta > 0) {
+        AddCodeLine ("adc #$0000");
+    } else {
+        AddCodeLine ("sbc #$0000");
+    }
+    AddCodeLine ("sta $E6");
+}
+
+static void UCGS_StaticCell (const char* L)
+/* Point $EA/$EC at static symbol expression L. uC-GS statics always live
+** in bank $02 (cfg/ucgs.cfg); ld65 truncates symbol relocs to 16 bits, so
+** the low word arrives via # and the bank byte is a constant.
+*/
+{
+    AddCodeLine ("lda #%s", L);
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda #$0002");
+    AddCodeLine ("sta $EC");
+}
+
+static void UCGS_CharRMW (unsigned Flags, int IsAdd)
+/* Read the byte at the address in cell $EA/$EC, add or subtract the
+** 16-bit signed operand in $F6, normalize to char, and merge the result
+** back into that single byte lane. The cell keeps pointing at the target;
+** the odd-parity path retargets it one byte down and restores it by
+** rewriting $EA after the merge store.
+*/
+{
+    unsigned LOdd = GetLocalLabel ();
+    unsigned LEnd = GetLocalLabel ();
+
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$0001");
+    AddCodeLine ("bne %s", LocalLabelName (LOdd));
+
+    /* Even: the target is the low half of the aligned halfword below. */
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$00FF");
+    if ((Flags & CF_UNSIGNED) == 0) {
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("cmp #$0080");
+        AddCodeLine ("bcc %s", LocalLabelName (L));
+        AddCodeLine ("sbc #$0100");
+        g_defcodelabel (L);
+    }
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("lda $F0");
+    AddCodeLine (IsAdd ? "clc" : "sec");
+    AddCodeLine (IsAdd ? "adc $F6" : "sbc $F6");
+    g_regchar (Flags);
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$FF00");
+    AddCodeLine ("ora $F0");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("lda $F0");
+    AddCodeLine ("clc");
+    AddCodeLine ("bcc %s", LocalLabelName (LEnd));
+
+    /* Odd: the target is the high half of the aligned halfword below. */
+    g_defcodelabel (LOdd);
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("sec");
+    AddCodeLine ("sbc #$0001");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda $EC");
+    AddCodeLine ("sbc #$0000");
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("and #$00FF");
+    if ((Flags & CF_UNSIGNED) == 0) {
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("cmp #$0080");
+        AddCodeLine ("bcc %s", LocalLabelName (L));
+        AddCodeLine ("sbc #$0100");
+        g_defcodelabel (L);
+    }
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("lda $F0");
+    AddCodeLine (IsAdd ? "clc" : "sec");
+    AddCodeLine (IsAdd ? "adc $F6" : "sbc $F6");
+    g_regchar (Flags);
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("sta $F1");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$00FF");
+    AddCodeLine ("ora $F1");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("lda $F0");
+    g_defcodelabel (LEnd);
+}
+
+static void UCGS_LongRMW (int IsAdd)
+/* 32-bit read-modify-write at the cell; the operand halves live in
+** $F6/$F7 and must not alias the staging registers. The low-half carry
+** (add) or borrow (sub) is captured in $F0 before re-staging the cell to
+** addr+2, because UCGS-style staging rewrites the carry flag.
+*/
+{
+    AddCodeLine ("jsr __ldcell");
+    if (IsAdd) {
+        AddCodeLine ("clc");
+        AddCodeLine ("adc $F6");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("adc #$0000");
+        AddCodeLine ("sta $F0");
+    } else {
+        unsigned Lnb = GetLocalLabel ();
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc $F6");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("sta $F0");
+        AddCodeLine ("bcs %s", LocalLabelName (Lnb));  /* no borrow */
+        AddCodeLine ("lda #$0001");
+        AddCodeLine ("sta $F0");
+        g_defcodelabel (Lnb);
+    }
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("clc");
+    AddCodeLine ("adc #$0002");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("jsr __ldcell");
+    if (IsAdd) {
+        AddCodeLine ("clc");
+        AddCodeLine ("adc $F0");
+        AddCodeLine ("adc $F7");
+    } else {
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc $F0");
+        AddCodeLine ("sbc $F7");
+    }
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("tax");
+    AddCodeLine ("lda $EE");
+}
+
+static void UCGS_CharLd (unsigned Flags)
+/* Load the byte at the address in cell $EA/$EC into the primary (full
+** sign/zero extension), branching on the parity of the address.
+*/
+{
+    unsigned LOdd = GetLocalLabel ();
+    unsigned LEnd = GetLocalLabel ();
+
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$0001");
+    AddCodeLine ("bne %s", LocalLabelName (LOdd));
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$00FF");
+    if ((Flags & CF_UNSIGNED) == 0) {
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("cmp #$0080");
+        AddCodeLine ("bcc %s", LocalLabelName (L));
+        AddCodeLine ("sbc #$0100");
+        g_defcodelabel (L);
+    }
+    AddCodeLine ("clc");
+    AddCodeLine ("bcc %s", LocalLabelName (LEnd));
+    g_defcodelabel (LOdd);
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("sec");
+    AddCodeLine ("sbc #$0001");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda $EC");
+    AddCodeLine ("sbc #$0000");
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("lsr a");
+    AddCodeLine ("and #$00FF");
+    if ((Flags & CF_UNSIGNED) == 0) {
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("cmp #$0080");
+        AddCodeLine ("bcc %s", LocalLabelName (L));
+        AddCodeLine ("sbc #$0100");
+        g_defcodelabel (L);
+    }
+    g_defcodelabel (LEnd);
+}
+
+static void UCGS_CharSt (void)
+/* Store the low byte of $EE as the byte at the address in the cell,
+** merging with the untouched lane of the aligned halfword.
+*/
+{
+    unsigned LOdd = GetLocalLabel ();
+    unsigned LEnd = GetLocalLabel ();
+
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$0001");
+    AddCodeLine ("bne %s", LocalLabelName (LOdd));
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$FF00");
+    AddCodeLine ("ora $EE");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("clc");
+    AddCodeLine ("bcc %s", LocalLabelName (LEnd));
+    g_defcodelabel (LOdd);
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("sec");
+    AddCodeLine ("sbc #$0001");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda $EC");
+    AddCodeLine ("sbc #$0000");
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$00FF");
+    AddCodeLine ("sta $F6");
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("asl a");
+    AddCodeLine ("ora $F6");
+    AddCodeLine ("jsr __stcell");
+    g_defcodelabel (LEnd);
+}
+
+
+
+
+
 void g_getstatic (unsigned flags, uintptr_t label, long offs)
 /* Fetch an static memory cell into the primary register */
 {
@@ -873,6 +1238,23 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
     switch (flags & CF_TYPEMASK) {
 
         case CF_CHAR:
+            if (Target == TGT_UCGS) {
+                /* Byte object: the cell fetch is 16-bit; on the little
+                ** endian core the char is the low byte at the symbol
+                ** address, the mask drops the neighbour byte.
+                */
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("and #$00FF");
+                if ((flags & CF_UNSIGNED) == 0 && (flags & CF_TEST) == 0) {
+                    unsigned int l = GetLocalLabel ();
+                    AddCodeLine ("cmp #$0080");
+                    AddCodeLine ("bcc %s", LocalLabelName (l));
+                    AddCodeLine ("sbc #$0100");
+                    g_defcodelabel (l);
+                }
+                break;
+            }
             if (CPU == CPU_65816) {
                 if (flags & CF_FORCECHAR) {
                     /* 8-bit load, this is important for hardware io */
@@ -917,6 +1299,12 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
             break;
 
         case CF_INT:
+            if (Target == TGT_UCGS) {
+                /* 16-bit short object; X untouched, mirrors apple2gs. */
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("jsr __ldcell");
+                break;
+            }
             if (CPU == CPU_65816) {
                 AddCodeLine("lda %s", lbuf);
                 break;
@@ -931,6 +1319,29 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
             break;
 
         case CF_LONG:
+            if (Target == TGT_UCGS) {
+                /* Long = 2 words: low at +0, high at +2 (NOT +1!). */
+                if (flags & CF_TEST) {
+                    unsigned int l = GetLocalLabel ();
+                    UCGS_StaticCell (lbuf);
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("bne %s", LocalLabelName (l));
+                    AddCodeLine ("lda #%s+2", lbuf);
+                    AddCodeLine ("sta $EA");
+                    AddCodeLine ("jsr __ldcell");
+                    g_defcodelabel (l);
+                } else {
+                    UCGS_StaticCell (lbuf);
+                    AddCodeLine ("lda #%s+2", lbuf);
+                    AddCodeLine ("sta $EA");
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda #%s", lbuf);
+                    AddCodeLine ("sta $EA");
+                    AddCodeLine ("jsr __ldcell");
+                }
+                break;
+            }
             if (CPU == CPU_65816) {
                 /* Long = 2 words: low at +0, high at +2 (NOT +1!) */
                 if (flags & CF_TEST) {
@@ -969,6 +1380,38 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
 void g_getlocal (unsigned Flags, int Offs)
 /* Fetch specified local object (local var). */
 {
+    if (Target == TGT_UCGS) {
+        /* Char and short locals live in 2 byte slots holding the fully
+        ** extended value (see sizeofarg); longs occupy two slots (low
+        ** word at Offs, high word at Offs+2). No hardware stack slots.
+        */
+        Offs -= StackPtr;
+        switch (Flags & CF_TYPEMASK) {
+            case CF_CHAR:
+                UCGS_LdA (Offs);
+                AddCodeLine ("and #$00FF");
+                if ((Flags & CF_UNSIGNED) == 0 && (Flags & CF_TEST) == 0) {
+                    unsigned int l = GetLocalLabel ();
+                    AddCodeLine ("cmp #$0080");
+                    AddCodeLine ("bcc %s", LocalLabelName (l));
+                    AddCodeLine ("sbc #$0100");
+                    g_defcodelabel (l);
+                }
+                break;
+            case CF_INT:
+                UCGS_LdA (Offs);
+                break;
+            case CF_LONG:
+                UCGS_LdA (Offs + 2);
+                AddCodeLine ("tax");
+                UCGS_LdA (Offs);
+                break;
+            default:
+                typeerror (Flags);
+                break;
+        }
+        return;
+    }
     if (CPU == CPU_65816) {
         Offs -= StackPtr;
         switch (Flags & CF_TYPEMASK) {
@@ -1074,6 +1517,51 @@ void g_getind (unsigned Flags, unsigned Offs)
 ** into the primary register
 */
 {
+    if (Target == TGT_UCGS) {
+        /* A = low 16 bits of the address, X = bank byte. The byte offset
+        ** is folded into the address directly; MakeByteOffs assumes the
+        ** 6502 zero page stack pointer.
+        */
+        if (Offs != 0) {
+            AddCodeLine ("clc");
+            AddCodeLine ("adc #$%04X", (unsigned short) Offs);
+            AddCodeLine ("sta $EE");
+            AddCodeLine ("txa");
+            AddCodeLine ("adc #$0000");
+            AddCodeLine ("tax");
+            AddCodeLine ("lda $EE");
+        }
+        AddCodeLine ("sta $EA");
+        AddCodeLine ("txa");
+        AddCodeLine ("sta $EC");
+        switch (Flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                UCGS_CharLd (Flags);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $EA");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc #$0002");
+                AddCodeLine ("sta $EA");
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                break;
+
+            default:
+                typeerror (Flags);
+        }
+        if (Flags & CF_TEST) {
+            g_test (Flags);
+        }
+        return;
+    }
+
     /* If the offset is greater than 255, add the part that is > 255 to
     ** the primary. This way we get an easy addition and use the low byte
     ** as the offset
@@ -1326,6 +1814,45 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
     switch (flags & CF_TYPEMASK) {
 
         case CF_CHAR:
+            if (Target == TGT_UCGS) {
+                /* $87 stores a full word: merge the byte into the aligned
+                ** word so the neighbouring object survives the store.
+                */
+                unsigned int Lo = GetLocalLabel ();
+                unsigned int Ld = GetLocalLabel ();
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("and #$00FF");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $EA");
+                AddCodeLine ("lsr a");
+                AddCodeLine ("bcs %s", LocalLabelName (Lo));
+                AddCodeLine ("and #$FFFE");
+                AddCodeLine ("sta $EA");
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("and #$FF00");
+                AddCodeLine ("ora $EE");
+                AddCodeLine ("jmp %s", LocalLabelName (Ld));
+                g_defcodelabel (Lo);
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("asl a");
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("lda $EA");
+                AddCodeLine ("and #$FFFE");
+                AddCodeLine ("sta $EA");
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("and #$00FF");
+                AddCodeLine ("ora $F6");
+                g_defcodelabel (Ld);
+                AddCodeLine ("jsr __stcell");
+                break;
+            }
             if (CPU == CPU_65816) {
                 /* 8-bit store, this is important for hardware io */
                 AddCodeLine("sep #$20");
@@ -1340,6 +1867,11 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
             break;
 
         case CF_INT:
+            if (Target == TGT_UCGS) {
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("jsr __stcell");
+                break;
+            }
             if (CPU == CPU_65816) {
                 AddCodeLine("sta %s", lbuf);
                 break;
@@ -1350,6 +1882,17 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
             break;
 
         case CF_LONG:
+            if (Target == TGT_UCGS) {
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("stx $F0");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda #%s+2", lbuf);
+                AddCodeLine ("sta $EA");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("jsr __stcell");
+                break;
+            }
             if (CPU == CPU_65816) {
                 /* Long = 2 words: low at +0, high at +2 (NOT +1!) */
                 AddCodeLine("sta %s", lbuf);
@@ -1381,6 +1924,17 @@ void g_putlocal (unsigned Flags, int Offs, long Val)
     switch (Flags & CF_TYPEMASK) {
 
         case CF_CHAR:
+            if (Target == TGT_UCGS) {
+                /* 2 byte slot, zero extended byte; the load side extends
+                ** signed chars when the context demands it.
+                */
+                if (Flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned) (Val & 0xFF));
+                }
+                AddCodeLine ("and #$00FF");
+                UCGS_StA (Offs);
+                break;
+            }
             if (CPU == CPU_65816) {
                 /* 8-bit accumulator */
                 AddCodeLine("sep #$20");
@@ -1402,6 +1956,13 @@ void g_putlocal (unsigned Flags, int Offs, long Val)
             break;
 
         case CF_INT:
+            if (Target == TGT_UCGS) {
+                if (Flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned) Val & 0xFFFF);
+                }
+                UCGS_StA (Offs);
+                break;
+            }
             if (CPU == CPU_65816) {
                 if (Flags & CF_CONST) {
                     /* load into A */
@@ -1442,6 +2003,15 @@ void g_putlocal (unsigned Flags, int Offs, long Val)
             break;
 
         case CF_LONG:
+            if (Target == TGT_UCGS) {
+                if (Flags & CF_CONST) {
+                    g_getimmed (Flags, Val, 0);
+                }
+                UCGS_StA (Offs);
+                UCGS_StX (Offs + 2);
+                break;
+            }
+
             if (Flags & CF_CONST) {
                 g_getimmed (Flags, Val, 0);
             }
@@ -1481,6 +2051,59 @@ void g_putind (unsigned Flags, unsigned Offs)
 ** on the top of the stack
 */
 {
+    if (Target == TGT_UCGS) {
+        /* The value is in the primary; the pointer was pushed as a
+        ** 4 byte slot by the g_push arm and now lives at [SSP]. Stash
+        ** the value, read the pointer into the cell (folding Offs), then
+        ** write the value at the target and free the slot.
+        */
+        AddCodeLine ("sta $F6");
+        AddCodeLine ("stx $F7");
+        UCGS_Stage (0);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $EE");
+        UCGS_Stage (2);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $F0");
+        AddCodeLine ("lda $EE");
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned short) Offs);
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda $F0");
+        AddCodeLine ("adc #$0000");
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        AddCodeLine ("sta $EA");
+        AddCodeLine ("txa");
+        AddCodeLine ("sta $EC");
+        switch (Flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("lda $F6");
+                AddCodeLine ("sta $EE");
+                UCGS_CharSt ();
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("lda $F6");
+                AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda $EA");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc #$0002");
+                AddCodeLine ("sta $EA");
+                AddCodeLine ("lda $F7");
+                AddCodeLine ("jsr __stcell");
+                break;
+
+            default:
+                typeerror (Flags);
+        }
+        UCGS_AddSSP (CFIntVal ());
+        pop (CFIntVal ());
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* The pointer sits in the two bytes at the top of the hardware
         ** stack, so ($1,s),y addresses target + y. With A16 a plain sta
@@ -2235,6 +2858,50 @@ void g_addlocal (unsigned flags, int offs)
     offs -= StackPtr;
     CheckLocalOffs (offs);
 
+    if (Target == TGT_UCGS) {
+        /* Software stack: the slot at SSP + offs holds a fully extended
+        ** value. Spill the primary, load the slot through the cell helper
+        ** and add it with direct-page arithmetic ($F6/$F7 are the scratch
+        ** halfwords). CHAR slots are two bytes holding the full value, so
+        ** char adds as one halfword; int and long slots are four bytes and
+        ** add as two halfwords.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (offs);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                g_regchar (flags);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("stx $F7");
+                UCGS_Stage (offs);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                UCGS_Stage (offs + 2);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $F0");
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("adc $F7");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Local slots live on the hardware stack at (offs + 1),s. All
         ** char slots are two bytes wide and already sign/zero extended,
@@ -2315,6 +2982,47 @@ void g_addstatic (unsigned flags, uintptr_t label, long offs)
     /* Create the correct label name */
     const char* lbuf = GetLabelName (flags, label, offs);
 
+    if (Target == TGT_UCGS) {
+        /* Same shape as g_addlocal, but the rhs is the static cell: stage
+        ** the symbol into $EA..$ED, then read it through __ldcell.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("sta $F6");
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                g_regchar (flags);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("stx $F7");
+                UCGS_StaticCell (lbuf);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                UCGS_StaticCell (GetLabelName (flags, label, offs + 2));
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $F0");
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("adc $F7");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
 
         switch (flags & CF_TYPEMASK) {
@@ -2391,6 +3099,43 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
 {
     /* Create the correct label name */
     const char* lbuf = GetLabelName (flags, label, offs);
+
+    if (Target == TGT_UCGS) {
+        /* Read-modify-write of the static through the cell. The operand
+        ** lands in $F6 (char) or $F6/$F7 (int/long) first; the helpers do
+        ** the rest. The result is the new value of the object.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                }
+                AddCodeLine ("sta $F6");
+                UCGS_StaticCell (lbuf);
+                UCGS_CharRMW (flags, 1);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("sta $F7");
+                } else {
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("stx $F7");
+                }
+                UCGS_StaticCell (lbuf);
+                UCGS_LongRMW (1);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
 
     if (CPU == CPU_65816) {
 
@@ -2575,6 +3320,57 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
     Offs -= StackPtr;
     CheckLocalOffs (Offs);
 
+    if (Target == TGT_UCGS) {
+        /* slot += rhs; result = new slot value in the primary. The rhs is
+        ** either the constant val or the current primary. Slot layout:
+        ** char = one halfword with the full value; int/long = two
+        ** halfwords at Offs and Offs+2.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                }
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (Offs);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                g_regchar (flags);
+                UCGS_StA (Offs);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags | CF_CONST, val, 0);
+                }
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("stx $F7");
+                UCGS_Stage (Offs);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                UCGS_Stage (Offs + 2);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $F0");
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("adc $F7");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                UCGS_StA (Offs);
+                UCGS_StX (Offs + 2);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
 
@@ -2691,6 +3487,53 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
 void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
 /* Emit += for the location with address in ax */
 {
+    if (Target == TGT_UCGS) {
+        /* The primary holds the 24-bit target address (A = low 16, X =
+        ** bank); the byte offset is folded into the address here rather
+        ** than through MakeByteOffs, which assumes stack-relative slots.
+        ** This path is reached only from ++/-- (same as apple2gs), so the
+        ** rhs is a compile-time constant; the address goes into the cell
+        ** first, then the constant into the scratch halfwords.
+        */
+        if (offs != 0) {
+            AddCodeLine ("clc");
+            AddCodeLine ("adc #$%04X", (unsigned short) offs);
+            AddCodeLine ("sta $EE");
+            AddCodeLine ("txa");
+            AddCodeLine ("adc #$0000");
+            AddCodeLine ("tax");
+            AddCodeLine ("lda $EE");
+        }
+        if ((flags & CF_CONST) == 0) {
+            Error ("ucgs: non-constant compound assignment through a pointer");
+            return;
+        }
+        AddCodeLine ("sta $EA");
+        AddCodeLine ("txa");
+        AddCodeLine ("sta $EC");
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $F6");
+                UCGS_CharRMW (flags, 1);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("sta $F7");
+                UCGS_LongRMW (1);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     /* If the offset is too large for a byte register, add the high byte
     ** of the offset to the primary. Beware: We need a special correction
     ** if the offset in the low byte will overflow in the operation.
@@ -2818,6 +3661,43 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
 {
     /* Create the correct label name */
     const char* lbuf = GetLabelName (flags, label, offs);
+
+    if (Target == TGT_UCGS) {
+        /* Read-modify-write of the static through the cell. The operand
+        ** lands in $F6 (char) or $F6/$F7 (int/long) first; the helpers do
+        ** the rest. The result is the new value of the object.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                }
+                AddCodeLine ("sta $F6");
+                UCGS_StaticCell (lbuf);
+                UCGS_CharRMW (flags, 0);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("sta $F7");
+                } else {
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("stx $F7");
+                }
+                UCGS_StaticCell (lbuf);
+                UCGS_LongRMW (0);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
 
     if (CPU == CPU_65816) {
 
@@ -3070,6 +3950,55 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
         return;
     }
 
+    if (Target == TGT_UCGS) {
+        /* slot -= rhs; result = new slot value. Same layout as
+        ** g_addeqlocal; the subtraction order is slot - rhs.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                }
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (Offs);
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $F6");
+                g_regchar (flags);
+                UCGS_StA (Offs);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags | CF_CONST, val, 0);
+                }
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("stx $F7");
+                UCGS_Stage (Offs);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                UCGS_Stage (Offs + 2);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $F0");
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $F6");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("sbc $F7");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                UCGS_StA (Offs);
+                UCGS_StX (Offs + 2);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
 
@@ -3123,6 +4052,53 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
 void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
 /* Emit -= for the location with address in ax */
 {
+    if (Target == TGT_UCGS) {
+        /* The primary holds the 24-bit target address (A = low 16, X =
+        ** bank); the byte offset is folded into the address here rather
+        ** than through MakeByteOffs, which assumes stack-relative slots.
+        ** This path is reached only from ++/-- (same as apple2gs), so the
+        ** rhs is a compile-time constant; the address goes into the cell
+        ** first, then the constant into the scratch halfwords.
+        */
+        if (offs != 0) {
+            AddCodeLine ("clc");
+            AddCodeLine ("adc #$%04X", (unsigned short) offs);
+            AddCodeLine ("sta $EE");
+            AddCodeLine ("txa");
+            AddCodeLine ("adc #$0000");
+            AddCodeLine ("tax");
+            AddCodeLine ("lda $EE");
+        }
+        if ((flags & CF_CONST) == 0) {
+            Error ("ucgs: non-constant compound assignment through a pointer");
+            return;
+        }
+        AddCodeLine ("sta $EA");
+        AddCodeLine ("txa");
+        AddCodeLine ("sta $EC");
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $F6");
+                UCGS_CharRMW (flags, 0);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("lda #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("sta $F7");
+                UCGS_LongRMW (0);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     /* If the offset is too large for a byte register, add the high byte
     ** of the offset to the primary. Beware: We need a special correction
     ** if the offset in the low byte will overflow in the operation.
@@ -3329,6 +4305,23 @@ void g_addaddr_static (unsigned flags, uintptr_t label, long offs)
 void g_save (unsigned flags)
 /* Copy primary register to hold register. */
 {
+    if (Target == TGT_UCGS) {
+        /* DP slots $F2/$F4 (crt0.s owns the DP map). */
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                AddCodeLine ("sta $F2");
+                break;
+            case CF_LONG:
+                AddCodeLine ("sta $F2");
+                AddCodeLine ("stx $F4");
+                break;
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
+    }
     if (CPU == CPU_65816) {
         /* Use the zero page scratch slots, not the hardware stack: the
         ** caller (PostInc/PostDec) stores through a stack-relative
@@ -3380,6 +4373,22 @@ void g_save (unsigned flags)
 void g_restore (unsigned flags)
 /* Copy hold register to primary. */
 {
+    if (Target == TGT_UCGS) {
+        switch (flags & CF_TYPEMASK) {
+            case CF_CHAR:
+            case CF_INT:
+                AddCodeLine ("lda $F2");
+                break;
+            case CF_LONG:
+                AddCodeLine ("ldx $F4");
+                AddCodeLine ("lda $F2");
+                break;
+            default:
+                typeerror (flags);
+                break;
+        }
+        return;
+    }
     if (CPU == CPU_65816) {
         /* Must mirror g_save: restore from the zero page scratch slots
         ** (the loads set N/Z like the old pla did).
@@ -3504,6 +4513,15 @@ static void oper (unsigned Flags, unsigned long Val, const char* const* Subs)
 void g_test (unsigned flags)
 /* Test the value in the primary and set the condition codes */
 {
+    if (Target == TGT_UCGS && (flags & CF_TYPEMASK) == CF_INT) {
+        /* 32-bit zero test: A holds bits 0..15, X bits 16..31. The char
+        ** (cmp #0) and long (__tst32) paths below are already correct.
+        */
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("ora $F0");
+        return;
+    }
+
     switch (flags & CF_TYPEMASK) {
 
         case CF_CHAR:
@@ -3559,6 +4577,39 @@ void g_test (unsigned flags)
 void g_push (unsigned flags, unsigned long val)
 /* Push the primary register or a constant value onto the stack */
 {
+    if (Target == TGT_UCGS) {
+        /* Software stack: allocate a slot below SSP and store through the
+        ** cell pointer. Constants are materialised into the primary with
+        ** g_getimmed first; this keeps char/short slots zero/sign extended
+        ** by the same rules as g_putlocal.
+        */
+        if (flags & CF_CONST) {
+            if ((flags & CF_TYPEMASK) == CF_LONG) {
+                g_getimmed (flags, val, 0);
+                UCGS_Push4 ();
+            } else if ((flags & CF_TYPEMASK) == CF_INT || (flags & CF_TYPEMASK) == CF_CHAR) {
+                g_getimmed (flags | CF_FORCECHAR * 0, val, 0);
+                UCGS_Push2 ();
+            } else {
+                typeerror (flags);
+            }
+        } else {
+            switch (flags & CF_TYPEMASK) {
+                case CF_CHAR:
+                case CF_INT:
+                    UCGS_Push2 ();
+                    break;
+                case CF_LONG:
+                    UCGS_Push4 ();
+                    break;
+                default:
+                    typeerror (flags);
+                    break;
+            }
+        }
+        push (flags);
+        return;
+    }
     if (CPU == CPU_65816) {
         if (flags & CF_CONST && (flags & CF_TYPEMASK) != CF_LONG) {
             /* constant 8 or 16 bit value */
@@ -3752,6 +4803,37 @@ void g_call (unsigned Flags, const char* Label, unsigned ArgSize)
 void g_callind (unsigned Flags, unsigned ArgSize, int Offs)
 /* Call subroutine indirect */
 {
+    if (Target == TGT_UCGS) {
+        /* The call target slot is the 3 byte fptr cell $E0/$E1/$E2; the
+        ** lib carries __callind (jmp [abs] trampoline, DP indirect).
+        */
+        if (Flags & CF_LOCAL) {
+            /* A:X may hold the live last argument: stash it across the
+            ** slot load (the slot moves with the frame, not the HW stack).
+            */
+            AddCodeLine ("sta $EE");
+            AddCodeLine ("stx $F0");
+            Offs -= StackPtr;
+            UCGS_LdA (Offs);
+            AddCodeLine ("sta $E0");
+            UCGS_LdA (Offs + 2);
+            AddCodeLine ("and #$00FF");
+            AddCodeLine ("sta $E2");
+            AddCodeLine ("lda $EE");
+            AddCodeLine ("ldx $F0");
+        } else {
+            AddCodeLine ("sta $E0");
+            AddCodeLine ("txa");
+            AddCodeLine ("and #$00FF");
+            AddCodeLine ("sta $E2");
+        }
+        AddCodeLine ("jsr __callind");
+
+        /* The caller pops the arguments */
+        g_drop (ArgSize);
+        StackPtr += ArgSize;
+        return;
+    }
     if (CPU == CPU_65816) {
 
         if (Flags & CF_LOCAL) {
@@ -3879,6 +4961,10 @@ void g_lateadjustSP (unsigned label)
 void g_drop (unsigned Space)
 /* Drop space allocated on the stack */
 {
+    if (Target == TGT_UCGS) {
+        UCGS_AddSSP ((int) Space);
+        return;
+    }
     if (CPU == CPU_65816) {
         if (Space % 2 == 1) {
             /* make space 2-byte aligned */
@@ -3921,6 +5007,13 @@ void g_drop (unsigned Space)
 void g_space (int Space)
 /* Create or drop space on the stack */
 {
+    if (Target == TGT_UCGS) {
+        /* Contents of freshly created space are undefined, mirroring the
+        ** apple2gs 65816 path.
+        */
+        UCGS_AddSSP (-Space);
+        return;
+    }
     if (CPU == CPU_65816) {
         if (Space < 0) {
             /* this is actually a drop operation */
@@ -4006,6 +5099,66 @@ void g_stackcheck (void)
 void g_add (unsigned flags, unsigned long val)
 /* Primary = TOS + Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* With CF_CONST the primary is the lhs and val the rhs; without
+        ** it the lhs sits in the primary and the rhs occupies the slot at
+        ** [SSP] that g_push wrote. The rhs slot is removed by advancing
+        ** SSP; pop() mirrors that in the compiler-side bookkeeping.
+        */
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            if (flags & CF_CONST) {
+                AddCodeLine ("clc");
+                AddCodeLine ("adc #$%04X", (unsigned short) val);
+            } else {
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (0);
+                AddCodeLine ("clc");
+                AddCodeLine ("adc $F6");
+                UCGS_AddSSP (2);
+                pop (CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
+        }
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("adc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                } else {
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("stx $F7");
+                    UCGS_Stage (0);
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("sta $EE");
+                    UCGS_Stage (2);
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("sta $F0");
+                    AddCodeLine ("lda $F6");
+                    AddCodeLine ("clc");
+                    AddCodeLine ("adc $EE");
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("lda $F7");
+                    AddCodeLine ("adc $F0");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                    UCGS_AddSSP (4);
+                    pop (flags & ~CF_CONST);
+                }
+                break;
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* NOTE: with CF_CONST the lhs is still in the primary register and
         ** val holds the rhs; without CF_CONST the lhs sits on the stack and
@@ -4086,6 +5239,67 @@ void g_add (unsigned flags, unsigned long val)
 void g_sub (unsigned flags, unsigned long val)
 /* Primary = TOS - Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Same convention as g_add: CF_CONST keeps the lhs in the primary
+        ** and val is the rhs; otherwise the lhs is the slot at [SSP] and
+        ** the primary holds the rhs. Result = lhs - rhs.
+        */
+        if ((flags & CF_TYPEMASK) == CF_CHAR) {
+            if (flags & CF_CONST) {
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc #$%04X", (unsigned short) val);
+            } else {
+                /* [SSP] - primary: spill rhs, load lhs slot, subtract. */
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (0);
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $F6");
+                UCGS_AddSSP (2);
+                pop (CF_CHAR);
+            }
+            g_regchar (flags);
+            return;
+        }
+
+        switch (flags & CF_TYPEMASK) {
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("sbc #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                } else {
+                    /* [SSP] - primary */
+                    AddCodeLine ("sta $F6");
+                    AddCodeLine ("stx $F7");
+                    UCGS_Stage (0);
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("sta $EE");
+                    UCGS_Stage (2);
+                    AddCodeLine ("jsr __ldcell");
+                    AddCodeLine ("sta $F0");
+                    AddCodeLine ("lda $EE");
+                    AddCodeLine ("sec");
+                    AddCodeLine ("sbc $F6");
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("lda $F0");
+                    AddCodeLine ("sbc $F7");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                    UCGS_AddSSP (4);
+                    pop (flags & ~CF_CONST);
+                }
+                break;
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* NOTE: with CF_CONST the lhs is still in the primary register and
         ** val holds the rhs; without CF_CONST the lhs sits on the stack and
@@ -4200,6 +5414,52 @@ void g_rsub (unsigned flags, unsigned long val)
 void g_mul (unsigned flags, unsigned long val)
 /* Primary = TOS * Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Frozen software stack ABI: operands travel in slots at
+        ** [SSP], results in the primary register. The lib entries keep
+        ** the truncated low word of the product, so signed and
+        ** unsigned operands share one entry per size. Multiplication
+        ** is commutative, so the const form may push the left hand
+        ** side into a slot first and load the constant as multiplier.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    UCGS_Push2 ();              /* left hand side */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr __mul16");
+                    UCGS_AddSSP (2);
+                } else {
+                    AddCodeLine ("jsr __mul16");
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (flags);
+                }
+                return;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    UCGS_Push4 ();              /* left hand side */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("jsr __mul32");
+                    UCGS_AddSSP (4);
+                } else {
+                    AddCodeLine ("jsr __mul32");
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                return;
+
+            default:
+                typeerror (flags);
+                return;
+        }
+    }
     if (CPU == CPU_65816) {
         /* Multiply by a shift and add loop in a library subroutine. The
         ** truncated low word of the product only depends on the low bits
@@ -4366,6 +5626,56 @@ void g_mul (unsigned flags, unsigned long val)
 void g_div (unsigned flags, unsigned long val)
 /* Primary = TOS / Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Frozen software stack ABI: the dividend travels in a slot at
+        ** [SSP], the divisor arrives in the primary register. The
+        ** signed lib entries truncate toward zero and the remainder
+        ** follows the dividend. Power of two strength reduction is
+        ** deliberately skipped: shift-subtract long division is the
+        ** only shape that keeps remainder sign rules uniform, and a
+        ** shift shortcut would change rounding for negative dividends.
+        */
+        const char* Name16 = (flags & CF_UNSIGNED)? "__udiv16" : "__div16";
+        const char* Name32 = (flags & CF_UNSIGNED)? "__udiv32" : "__div32";
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    UCGS_Push2 ();              /* dividend first */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr %s", Name16);
+                    UCGS_AddSSP (2);
+                } else {
+                    AddCodeLine ("jsr %s", Name16);
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (flags);
+                }
+                return;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    UCGS_Push4 ();              /* dividend first */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("jsr %s", Name32);
+                    UCGS_AddSSP (4);
+                } else {
+                    AddCodeLine ("jsr %s", Name32);
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                return;
+
+            default:
+                typeerror (flags);
+                return;
+        }
+    }
     if (CPU == CPU_65816) {
         /* Library subroutines implement division with truncation
         ** towards zero. Power of two strength reduction is skipped on
@@ -4450,6 +5760,54 @@ void g_div (unsigned flags, unsigned long val)
 void g_mod (unsigned flags, unsigned long val)
 /* Primary = TOS % Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Same frozen ABI shape as g_div: remainder slot contract and
+        ** primary-register result. The signed lib entry returns a
+        ** remainder that follows the sign of the dividend, matching C;
+        ** strength reduction is skipped for the same rounding reason
+        ** g_div gives.
+        */
+        const char* Name16 = (flags & CF_UNSIGNED)? "__umod16" : "__mod16";
+        const char* Name32 = (flags & CF_UNSIGNED)? "__umod32" : "__mod32";
+
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+                if (flags & CF_CONST) {
+                    UCGS_Push2 ();              /* dividend first */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("jsr %s", Name16);
+                    UCGS_AddSSP (2);
+                } else {
+                    AddCodeLine ("jsr %s", Name16);
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (flags);
+                }
+                return;
+
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    UCGS_Push4 ();              /* dividend first */
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                    AddCodeLine ("ldx #$%04X", (unsigned short) (val >> 16));
+                    AddCodeLine ("jsr %s", Name32);
+                    UCGS_AddSSP (4);
+                } else {
+                    AddCodeLine ("jsr %s", Name32);
+                    UCGS_AddSSP (sizeofarg (flags));
+                    pop (flags);
+                }
+                return;
+
+            default:
+                typeerror (flags);
+                return;
+        }
+    }
     if (CPU == CPU_65816) {
         /* Library subroutines, remainder follows the sign of the
         ** dividend like the division itself. The remainder is the same
@@ -5401,6 +6759,28 @@ void g_asl (unsigned flags, unsigned long val)
 void g_neg (unsigned Flags)
 /* Primary = -Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* 32-bit two's complement by subtracting the value from zero:
+        ** the low half leaves its borrow in C and the high half picks
+        ** it up. No xor form is needed here and only machine-proven
+        ** operand classes appear.
+        */
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc $EE");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("sbc $F0");
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        if ((Flags & CF_TYPEMASK) == CF_CHAR) {
+            g_regchar (Flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Two's complement in the primary register */
         switch (Flags & CF_TYPEMASK) {
@@ -5460,6 +6840,22 @@ void g_neg (unsigned Flags)
 void g_bneg (unsigned flags)
 /* Primary = !Primary */
 {
+    if (Target == TGT_UCGS) {
+        unsigned L1 = GetLocalLabel ();
+        unsigned L2 = GetLocalLabel ();
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("ora $F0");
+        AddCodeLine ("beq %s", LocalLabelName (L1));
+        AddCodeLine ("lda #$0000");
+        AddCodeLine ("clc");
+        AddCodeLine ("bcc %s", LocalLabelName (L2));
+        g_defcodelabel (L1);
+        AddCodeLine ("lda #$0001");
+        g_defcodelabel (L2);
+        AddCodeLine ("ldx #$0000");
+        return;
+    }
+
     if (CPU == CPU_65816) {
         unsigned L = GetLocalLabel ();
         unsigned L2 = GetLocalLabel ();
@@ -5521,6 +6917,27 @@ void g_bneg (unsigned flags)
 void g_com (unsigned Flags)
 /* Primary = ~Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* Bitwise complement as FFFFFFFF minus the value. The low half
+        ** complement never borrows out of its FFFF minuend, and the
+        ** high half keeps the same subtract shape as g_neg.
+        */
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("lda #$FFFF");
+        AddCodeLine ("sec");
+        AddCodeLine ("sbc $EE");      /* ~low */
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda #$FFFF");
+        AddCodeLine ("sbc $F0");      /* ~high */
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        if ((Flags & CF_TYPEMASK) == CF_CHAR) {
+            g_regchar (Flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         switch(Flags & CF_TYPEMASK) {
             case CF_CHAR:
@@ -5577,6 +6994,30 @@ void g_inc (unsigned flags, unsigned long val)
 {
     /* Don't inc by zero */
     if (val == 0) {
+        return;
+    }
+
+    if (Target == TGT_UCGS) {
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("clc");
+                AddCodeLine ("adc #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("txa");
+                AddCodeLine ("adc #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+        }
         return;
     }
 
@@ -5700,6 +7141,30 @@ void g_dec (unsigned flags, unsigned long val)
 {
     /* Don't dec by zero */
     if (val == 0) {
+        return;
+    }
+
+    if (Target == TGT_UCGS) {
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+            case CF_INT:
+            case CF_LONG:
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc #$%04X", (unsigned short) val);
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("txa");
+                AddCodeLine ("sbc #$%04X", (unsigned short) (val >> 16));
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                    g_regchar (flags);
+                }
+                break;
+
+            default:
+                typeerror (flags);
+        }
         return;
     }
 
