@@ -1032,6 +1032,96 @@ static void UCGS_BitOp (unsigned flags, unsigned long val, const char* Op)
     }
 }
 
+static void UCGS_Shift (unsigned flags, unsigned long val, int right)
+/* Common body of g_asl and g_asr for the frozen target. Both shapes of
+** the cc65 contract are honored here: with CF_CONST the value to shift
+** is the primary register and val carries the count; without it the
+** count is in the primary register while the value sits in the slot at
+** the software stack pointer, which is read through the staging cell
+** and freed. The pair travels over scratch words $00C0 and $00C2 with
+** the count at $00C4; that window belongs to the division runtime
+** workspace, which stays silent while the loop runs because the loop
+** itself calls nothing.
+*/
+{
+    int n = (int) (val & 0x1F);
+    unsigned LLoop = GetLocalLabel ();
+    unsigned LDone = GetLocalLabel ();
+
+    if (flags & CF_CONST) {
+        if (n == 0) {
+            /* Shifting by zero leaves the value alone; the char pass
+            ** keeps the range promise of the primary register.
+            */
+            if ((flags & CF_TYPEMASK) == CF_CHAR) {
+                g_regchar (flags);
+            }
+            return;
+        }
+        AddCodeLine ("sta $C0");
+        AddCodeLine ("stx $C2");
+        AddCodeLine ("lda #$%04X", (unsigned short) n);
+        AddCodeLine ("sta $C4");
+    } else {
+        /* The count must survive the cell loads, so park it first. */
+        AddCodeLine ("sta $C4");
+        UCGS_Stage (0);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $C0");
+        UCGS_Stage (2);
+        AddCodeLine ("jsr __ldcell");
+        AddCodeLine ("sta $C2");
+        UCGS_AddSSP (sizeofarg (flags));
+        pop (flags);
+
+        /* Large counts are undefined in C; mask them into loop range
+        ** and skip an empty shift before entering the rotation.
+        */
+        AddCodeLine ("lda #$001F");
+        AddCodeLine ("and $C4");
+        AddCodeLine ("beq %s", LocalLabelName (LDone));
+        AddCodeLine ("sta $C4");
+    }
+
+    /* Seed the carry: the sign bit for an arithmetic right shift, zero
+    ** for every logical variant. Inside the loop the last rotation
+    ** leaves what the next bit needs, so the arithmetic pass refreshes
+    ** the seed from the sign bit that ror keeps pinned in place, while
+    ** the logical passes just clear it again.
+    */
+    if (right && (flags & CF_UNSIGNED) == 0) {
+        AddCodeLine ("lda $C2");
+        AddCodeLine ("asl a");
+    } else {
+        AddCodeLine ("clc");
+    }
+    g_defcodelabel (LLoop);
+    if (right) {
+        AddCodeLine ("ror $C2");
+        AddCodeLine ("ror $C0");
+        if (flags & CF_UNSIGNED) {
+            AddCodeLine ("clc");
+        } else {
+            AddCodeLine ("lda $C2");
+            AddCodeLine ("asl a");
+        }
+    } else {
+        AddCodeLine ("rol $C0");
+        AddCodeLine ("rol $C2");
+        AddCodeLine ("clc");
+    }
+    AddCodeLine ("dec $C4");
+    AddCodeLine ("bne %s", LocalLabelName (LLoop));
+    g_defcodelabel (LDone);
+
+    AddCodeLine ("lda $C0");
+    AddCodeLine ("ldx $C2");
+    if ((flags & CF_TYPEMASK) == CF_CHAR) {
+        g_regchar (flags);
+    }
+}
+
+
 
 static void UCGS_StaticCell (const char* L)
 /* Point $EA/$EC at static symbol expression L. uC-GS statics always live
@@ -6375,6 +6465,15 @@ void g_and (unsigned Flags, unsigned long Val)
 void g_asr (unsigned flags, unsigned long val)
 /* Primary = TOS >> Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* The 816 paths below use hardware stack offsets, stage over
+        ** the frame cells, and fold sign masks with immediate eor,
+        ** none of which this target can encode. Take the frozen path
+        ** built on rotating memory words instead.
+        */
+        UCGS_Shift (flags, val, 1);
+        return;
+    }
     if (CPU == CPU_65816) {
         unsigned LDone, LLoop, LSkip;
         int n;
@@ -6673,6 +6772,15 @@ void g_asr (unsigned flags, unsigned long val)
 void g_asl (unsigned flags, unsigned long val)
 /* Primary = TOS << Primary */
 {
+    if (Target == TGT_UCGS) {
+        /* The 816 paths below use hardware stack offsets, stage over
+        ** the frame cells, and fold sign masks with immediate eor,
+        ** none of which this target can encode. Take the frozen path
+        ** built on rotating memory words instead.
+        */
+        UCGS_Shift (flags, val, 0);
+        return;
+    }
     if (CPU == CPU_65816) {
         unsigned LDone, LLoop;
         int n;
