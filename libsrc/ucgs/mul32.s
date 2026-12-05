@@ -1,18 +1,17 @@
 ;
-; mul32.s — 32 bit multiply for the apple2gs target.
+; mul32.s — 32 bit multiply for the ucgs target.
 ;
-; g_mul calls this with the right hand side long in A (low word) and X
-; (high word) and the left hand side long on the stack. With the return
-; address of the subroutine on top, the left hand side low word is at
-; $3,s and its high word at $5,s. The low word of the product only
-; depends on the low operand bits, so signed and unsigned operands use
-; this one routine. The result comes back in A (low) and X (high); the
-; caller cleans the left hand side off the stack (ply, ply) itself.
+; Contract with the g_mul arms: the multiplicand is a 4 byte slot at
+; [SSP] (little endian, low half first), the multiplier arrives as the
+; full primary A (low 16) and X (high 16). __mul32 returns the low 32
+; bits of the product in A:X; the caller frees the slot. Signed and
+; unsigned operands share the entry: the low 32 bits of a product only
+; depend on the low bits of the operands.
 ;
-; Scratch follows the runtime window of the data page map in crt0.s:
-; $C0..$DF belong to the runtime library, $E0..$EF to the compiler. The
-; routines below never touch the compiler window, so a library call can
-; not clobber a saved primary register (g_save) or swap staging.
+; Slot access goes through the cell ($EA/$EC, re-staged with the +2
+; halfword bump); scratch is the runtime window $C0..$DF: multiplicand
+; $C0/$C2, multiplier low $C4 (X holds the high half), accumulator
+; $C8/$CA. $E4/$E6 are only read.
 ;
 
         .setcpu "65816"
@@ -22,33 +21,51 @@
 
         .export         __mul32
 
+        .import         __ldcell
+
         .segment "CODE"
 
 __mul32:
-        sta     $00C0           ; rhs low word
-        stx     $00C2           ; rhs high word
-        lda     $3,s            ; lhs low word
-        sta     $00C4
-        lda     $5,s            ; lhs high word
-        sta     $00C6
-        lda     #$0000
-        sta     $00C8           ; accumulator low word
-        sta     $00CA           ; accumulator high word
-        ldx     #$0020          ; 32 shift/add steps
-@LLoop: lsr     $00C2           ; rhs >>= 1 across both words; with 16
-        ror     $00C0           ; bit accumulators the chain must run
-        bcc     @LSkip          ; from the high word down to the low
-        clc                     ; one, so C carries the tested rhs bit
-        lda     $00C8
-        adc     $00C4
-        sta     $00C8
-        lda     $00CA
-        adc     $00C6
-        sta     $00CA           ; addend: acc += lhs
-@LSkip: asl     $00C4           ; lhs <<= 1: a left shift chains the
-        rol     $00C6           ; other way, low word first
-        dex
-        bne     @LLoop
-        lda     $00C8           ; result low word
-        ldx     $00CA           ; result high word
+        sta $C4                   ; multiplier low half
+        stx $C6                   ; multiplier high half
+        lda $E4                   ; cell <- [SSP]
+        sta $EA
+        lda $E6
+        sta $EC
+        jsr __ldcell              ; low half of multiplicand
+        sta $C0
+        lda $EA                   ; re-stage +2: high half (no label)
+        clc
+        adc #$0002
+        sta $EA
+        jsr __ldcell
+        sta $C2
+        lda #$0000
+        sta $C8                   ; accumulator = 0
+        sta $CA
+        ldy #$0020                ; 32 shift-add rounds
+L1:     lda $C4                   ; next multiplier bit into carry:
+        lsr a                     ; shift the multiplier pair $C4/$C6
+        sta $C4
+        lda $C6
+        ror a
+        sta $C6
+        bcc L2
+        lda $C8                   ; acc += multiplicand (32 bit)
+        clc
+        adc $C0
+        sta $C8
+        lda $CA
+        adc $C2
+        sta $CA
+L2:     lda $C0                   ; multiplicand <<= 1 (low 32 kept)
+        asl a
+        sta $C0
+        lda $C2
+        rol a
+        sta $C2
+        dey
+        bne L1
+        lda $C8                   ; result A:X
+        ldx $CA
         rts

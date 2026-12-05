@@ -39,5 +39,6 @@ Start:
         ; Freestanding park. The ucgs program signals completion itself
         ; (acceptance contract: store $A5 at the $03F0 mailbox); we never
         ; return to the loader, which has left no return address anywhere.
+        sec                     ; C dead after main returns
 Forever:
-        bra     Forever
+        bcs     Forever           ; always-taken park, no BRA

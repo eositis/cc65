@@ -1,23 +1,24 @@
 ;
-; div16.s — 16 bit division for the apple2gs target.
+; div16.s — 16 bit division for the ucgs target.
 ;
-; g_div and g_mod call these with the divisor in A and the dividend on
-; the stack. With the return address of the subroutine on top, the
-; dividend sits at $3,s. __div16 returns the quotient in A, __mod16 the
-; remainder in A; __udiv16 and __umod16 are the unsigned entries that
-; skip every sign step. The caller cleans the stack itself (ply).
+; Contract with the g_div and g_mod arms: the dividend is a slot at
+; [SSP] (low 16 bits are the value), the divisor arrives in A. The
+; unsigned entries __udiv16/__umod16 and the signed entries
+; __div16/__mod16 return quotient or remainder in A with X = 0; the
+; caller frees the slot. C division truncates toward zero: the signed
+; entries take magnitudes, run the shared unsigned core, then negate
+; the quotient when the operand signs differ and the remainder with
+; the sign of the dividend. Negation is arithmetic (zero minus the
+; value), never an xor idiom, and the sign-xor of the two 0/1 flags is
+; an add plus a compare, so no illegal opcodes appear anywhere.
 ;
-; C division truncates toward zero, so the signed core divides the
-; magnitudes and applies the signs afterwards: the quotient takes the
-; xor of the operand signs, the remainder follows the sign of the
-; dividend. Unsigned division is the plain magnitude algorithm, so the
-; entries share the stage and core subroutines and differ only in the
-; sign capture (signed only) and the sign fixup (signed only).
-;
-; Scratch follows the runtime window ($C0..$DF) of the data page map in
-; crt0.s; the compiler window ($E0..$EF) is never touched. The slots
-; match div32.s: dividend $C0, divisor $C4, remainder $C8, remainder
-; carry bit $CA, operand sign flags $D0 (dividend) and $D2 (divisor).
+; The core is 16 rounds of shift-subtract long division: one dividend
+; bit per round shifts into a 16 bit remainder whose overflow becomes
+; the 17th bit carried in C; when it is set the subtraction is forced
+; (a 17 bit remainder always exceeds the 16 bit divisor). The quotient
+; shifts in through X. Scratch: dividend $C0, divisor $C4, remainder
+; $C2, quotient X, signs $CE/$CF, temp $D0. JSR/RTS preserve all flags;
+; $EA/$EC stage the cell, $E4/$E6 are read only.
 ;
 
         .setcpu "65816"
@@ -30,123 +31,135 @@
         .export         __udiv16
         .export         __umod16
 
+        .import         __ldcell
+
         .segment "CODE"
 
-; Stage the dividend from the caller's stack. Called one jsr deeper than
-; the entry point, so with the two return addresses on top the dividend
-; has moved from $3,s to $5,s. The divisor was stored by the entry
-; itself before the jsr, because A is the divisor and __div16_stage loads A.
-
-__div16_stage:
-        lda     $5,s
-        sta     $00C0           ; dividend
-        rts
-
-; Capture the operand signs into $D0/$D2 and replace both operands by
-; their magnitudes. Called by the signed entries only; the unsigned
-; entries never touch the sign flags.
-
-__div16_sign:
-        lda     $00C0
-        bpl     @Ldpos
-        lda     #$0001
-        sta     $00D0           ; dividend was negative
-        lda     $00C0
-        eor     #$FFFF
-        clc
-        adc     #$0001          ; magnitude of the dividend
-        sta     $00C0
-        jmp     @Ldnext
-@Ldpos: stz     $00D0
-@Ldnext:
-        lda     $00C4
-        bpl     @Lvpos
-        lda     #$0001
-        sta     $00D2           ; divisor was negative
-        lda     $00C4
-        eor     #$FFFF
-        clc
-        adc     #$0001          ; magnitude of the divisor
-        sta     $00C4
-        jmp     @Lvnext
-@Lvpos: stz     $00D2
-@Lvnext:
-        rts
-
-; Divide the magnitudes in $00C0 by $00C4. Leaves the quotient in
-; $00C0 and the remainder in $00C8/$00CA. No stack references, so it is
-; safe to call at any depth.
-
-__div16_core:
-        lda     #$0000
-        sta     $00C8           ; remainder low
-        sta     $00CA           ; remainder overflow bit
-        ldx     #$0010          ; 16 shift/subtract steps
-@Lloop: asl     $00C0           ; shift the dividend, collecting the
-        rol     $00C8           ; quotient bits back in the vacated low
-        rol     $00CA           ; bits while the msbs build the
-        lda     $00C8           ; remainder; a left shift chains low
-        cmp     $00C4           ; word first, so this order is right
-        lda     $00CA
-        sbc     #$0000          ; carry set if remainder >= divisor
-        bcc     @Lskip
-        lda     $00C8
-        sbc     $00C4
-        sta     $00C8
-        lda     $00CA
-        sbc     #$0000
-        sta     $00CA           ; remainder -= divisor
-        inc     $00C0           ; this quotient bit is one
-@Lskip: dex
-        bne     @Lloop
-        rts
-
-; Signed entries: stage, capture signs, divide, fix up the sign.
-
-__div16:
-        sta     $00C4           ; divisor
-        jsr     __div16_stage
-        jsr     __div16_sign
-        jsr     __div16_core
-        lda     $00D0           ; quotient sign is the xor of the
-        eor     $00D2           ; operand signs
-        beq     @Lqpos
-        lda     $00C0
-        eor     #$FFFF
-        clc
-        adc     #$0001
-        sta     $00C0
-@Lqpos: lda     $00C0
-        rts
-
-__mod16:
-        sta     $00C4           ; divisor
-        jsr     __div16_stage
-        jsr     __div16_sign
-        jsr     __div16_core
-        lda     $00D0           ; remainder follows the dividend sign
-        beq     @Lrpos
-        lda     $00C8
-        eor     #$FFFF
-        clc
-        adc     #$0001
-        sta     $00C8
-@Lrpos: lda     $00C8
-        rts
-
-; Unsigned entries: magnitude division is the whole algorithm; skip
-; __div16_sign and both sign fixups.
-
 __udiv16:
-        sta     $00C4           ; divisor
-        jsr     __div16_stage
-        jsr     __div16_core
-        lda     $00C0
+        sta $C4                   ; divisor
+        jsr Lstage                ; A = dividend from [SSP]
+        sta $C0
+        jsr Lcore
+        txa                       ; quotient
+        ldx #$0000
         rts
 
 __umod16:
-        sta     $00C4           ; divisor
-        jsr     __div16_stage
-        jsr     __div16_core
-        lda     $00C8
+        sta $C4
+        jsr Lstage
+        sta $C0
+        jsr Lcore
+        lda $C2                   ; remainder
+        ldx #$0000
+        rts
+
+__div16:
+        sta $C4
+        jsr Lstage
+        bpl L1                    ; dividend sign
+        jsr LnegA
+        sta $D0
+        lda #$0001
+        sta $CE
+        lda $D0
+        clc
+        bcc L2
+L1:     sta $D0
+        lda #$0000
+        sta $CE
+        lda $D0
+L2:     sta $C0
+        lda $C4                   ; divisor sign
+        bpl L3
+        jsr LnegA
+        sta $C4
+        lda #$0001
+        sta $CF
+        clc
+        bcc L4
+L3:     lda #$0000
+        sta $CF
+L4:     jsr Lcore
+        txa                       ; quotient magnitude
+        sta $D0
+        clc                       ; differ when exactly one sign flag is 1
+        lda $CE
+        adc $CF
+        cmp #$0001
+        bne L5
+        lda $D0
+        jsr LnegA
+        sta $D0
+L5:     lda $D0
+        ldx #$0000
+        rts
+
+__mod16:
+        sta $C4
+        jsr Lstage
+        bpl L6                    ; dividend sign only
+        jsr LnegA
+        sta $D0
+        lda #$0001
+        sta $CE
+        lda $D0
+        clc
+        bcc L7
+L6:     sta $D0
+        lda #$0000
+        sta $CE
+        lda $D0
+L7:     sta $C0
+        jsr Lcore
+        lda $CE
+        bne L8
+        lda $C2
+        ldx #$0000
+        rts
+L8:     lda $C2
+        jsr LnegA
+        ldx #$0000
+        rts
+
+; --- shared core and helpers ----------------------------------------
+
+Lstage: lda $E4                   ; cell <- [SSP] (24 bit SSP)
+        sta $EA
+        lda $E6
+        sta $EC
+        jsr __ldcell              ; A = [cell] = dividend
+        rts
+
+LnegA:  sta $D0                   ; A = 0 - A (arithmetic negate)
+        lda #$0000
+        sec
+        sbc $D0
+        rts
+
+Lcore:  ldx #$0000                ; quotient accumulator
+        ldy #$0010                ; 16 rounds
+        lda #$0000
+        sta $C2                   ; remainder = 0
+L16:    lda $C0                   ; next dividend bit into the remainder
+        asl a
+        sta $C0
+        lda $C2
+        rol a
+        sta $C2                   ; C = 17th bit of the remainder
+        bcs Lf
+        sec
+        lda $C2
+        sbc $C4
+        bcc Lb
+        sta $C2                   ; subtract ok, C = 1: quotient bit 1
+        bcs Lb
+Lf:     lda $C2                   ; 17th bit set: subtraction is forced
+        sbc $C4
+        sta $C2
+        sec
+Lb:     txa                       ; quotient bit into X
+        rol a
+        tax
+        dey
+        bne L16
         rts

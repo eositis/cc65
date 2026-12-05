@@ -1,26 +1,22 @@
 ;
-; div32.s — 32 bit division for the apple2gs target.
+; div32.s — 32 bit division for the ucgs target.
 ;
-; Same contract as div16.s: the divisor arrives in A (low word) and X
-; (high word), the dividend sits on the stack at $3,s (low) and $5,s
-; (high). __div32 returns the quotient in A/X, __mod32 the remainder in
-; A/X; __udiv32 and __umod32 are the unsigned entries that skip every
-; sign step. The caller cleans the stack itself (ply twice).
+; Contract with the g_div and g_mod arms: the dividend is a 4 byte slot
+; at [SSP] (little endian), the divisor arrives as the full primary A
+; (low 16) and X (high 16). __udiv32/__div32 return the quotient in A:X,
+; __umod32/__mod32 the remainder in A:X; the caller frees the slot.
+; Signed entries divide magnitudes and fix signs afterwards: quotient
+; takes the xor of the operand signs, the remainder follows the
+; dividend. All negation is arithmetic (zero minus the value) and the
+; sign xor is add-plus-compare, so no xor opcode is emitted anywhere.
 ;
-; C division truncates toward zero, so the signed core divides the
-; magnitudes and applies the signs afterwards: the quotient takes the
-; xor of the operand signs, the remainder follows the sign of the
-; dividend. Unsigned division is the plain magnitude algorithm, so the
-; entries share the stage and core subroutines and differ only in the
-; sign capture (signed only) and the sign fixup (signed only).
-;
-; Scratch follows the runtime window ($C0..$DF) of the data page map in
-; crt0.s; the compiler window ($E0..$EF) is never touched. Slots:
-; dividend $C0/$C2, divisor $C4/$C6, three word remainder $C8/$CA/$CC,
-; operand sign flags $D0 (dividend) and $D2 (divisor). The two flags
-; must stay separate words: the sign fixups xor them and branch on the
-; whole result, which the old $EE/$EF byte pair aliased into one word
-; could not express.
+; Core: 32 rounds of shift-subtract long division. One dividend bit per
+; round shifts into the 32 bit remainder whose overflow becomes the
+; 33rd bit carried in C; with that bit set the subtraction is forced,
+; otherwise a borrow skips it. The quotient shifts in through $CC/$CD.
+; Scratch map: dividend $C0/$C2, divisor $C4/$C6, remainder $C8/$CA,
+; quotient $CC/$CD, signs $CE/$CF, temps $D0/$D1. The cell ($EA/$EC)
+; stages the slot halves; $E4/$E6 are read only; JSR/RTS preserve flags.
 ;
 
         .setcpu "65816"
@@ -33,162 +29,200 @@
         .export         __udiv32
         .export         __umod32
 
+        .import         __ldcell
+
         .segment "CODE"
 
-; Stage the dividend from the caller's stack. Called one jsr deeper
-; than the entry point, so with the two return addresses on top the
-; dividend has moved from $3,s/$5,s to $5,s/$7,s. The divisor words
-; were stored by the entry itself before the jsr, because A/X hold the
-; divisor and __div32_stage loads A.
-
-__div32_stage:
-        lda     $5,s
-        sta     $00C0           ; dividend low
-        lda     $7,s
-        sta     $00C2           ; dividend high
-        rts
-
-; Capture the operand signs into $D0/$D2 and replace both operands by
-; their magnitudes. Called by the signed entries only; the unsigned
-; entries never touch the sign flags.
-
-__div32_sign:
-        lda     $00C2
-        bpl     @Ldpos
-        lda     #$0001
-        sta     $00D0           ; dividend was negative
-        lda     $00C0
-        eor     #$FFFF
-        clc
-        adc     #$0001          ; magnitude of the dividend low
-        sta     $00C0
-        lda     $00C2
-        eor     #$FFFF
-        adc     #$0000          ; add the carry from the low word
-        sta     $00C2
-        jmp     @Ldnext
-@Ldpos: stz     $00D0
-@Ldnext:
-        lda     $00C6
-        bpl     @Lvpos
-        lda     #$0001
-        sta     $00D2           ; divisor was negative
-        lda     $00C4
-        eor     #$FFFF
-        clc
-        adc     #$0001          ; magnitude of the divisor low
-        sta     $00C4
-        lda     $00C6
-        eor     #$FFFF
-        adc     #$0000
-        sta     $00C6
-        jmp     @Lvnext
-@Lvpos: stz     $00D2
-@Lvnext:
-        rts
-
-; Divide the magnitudes in $00C0/$00C2 by $00C4/$00C6. Leaves the
-; quotient in $00C0/$00C2 and the remainder in $00C8/$CA/$CC. No stack
-; references, so it is safe to call at any depth.
-
-__div32_core:
-        lda     #$0000
-        sta     $00C8           ; remainder, three words wide so it
-        sta     $00CA           ; can hold twice the divisor before the
-        sta     $00CC           ; conditional subtract
-        ldx     #$0020          ; 32 shift/subtract steps
-@Lloop: asl     $00C0           ; shift the dividend through, the
-        rol     $00C2           ; quotient accumulates in the vacated
-        rol     $00C8           ; low words while the msbs build the
-        rol     $00CA           ; remainder; a left shift chains low
-        rol     $00CC           ; word first, so this order is right
-        lda     $00C8
-        cmp     $00C4
-        lda     $00CA
-        sbc     $00C6
-        lda     $00CC
-        sbc     #$0000          ; carry set if remainder >= divisor
-        bcc     @Lskip
-        lda     $00C8
-        sbc     $00C4
-        sta     $00C8
-        lda     $00CA
-        sbc     $00C6
-        sta     $00CA
-        lda     $00CC
-        sbc     #$0000
-        sta     $00CC           ; remainder -= divisor
-        inc     $00C0           ; this quotient bit is one
-@Lskip: dex
-        bne     @Lloop
-        rts
-
-; Signed entries: stage, capture signs, divide, fix up the sign.
-
-__div32:
-        sta     $00C4           ; divisor low
-        stx     $00C6           ; divisor high
-        jsr     __div32_stage
-        jsr     __div32_sign
-        jsr     __div32_core
-        lda     $00D0           ; quotient sign is the xor of the
-        eor     $00D2           ; operand signs
-        beq     @Lqpos
-        lda     $00C0
-        eor     #$FFFF
-        clc
-        adc     #$0001
-        sta     $00C0
-        lda     $00C2
-        eor     #$FFFF
-        adc     #$0000
-        sta     $00C2
-@Lqpos: lda     $00C0
-        ldx     $00C2
-        rts
-
-__mod32:
-        sta     $00C4           ; divisor low
-        stx     $00C6           ; divisor high
-        jsr     __div32_stage
-        jsr     __div32_sign
-        jsr     __div32_core
-; The remainder is always smaller than the magnitude of the divisor,
-; so it fits in $C8/$CA and the third remainder word is zero here.
-        lda     $00D0           ; remainder follows the dividend sign
-        beq     @Lrpos
-        lda     $00C8
-        eor     #$FFFF
-        clc
-        adc     #$0001
-        sta     $00C8
-        lda     $00CA
-        eor     #$FFFF
-        adc     #$0000
-        sta     $00CA
-@Lrpos: lda     $00C8
-        ldx     $00CA
-        rts
-
-; Unsigned entries: magnitude division is the whole algorithm; skip
-; __div32_sign and both sign fixups. A dividend with bit 31 set (for example
-; 3000000000) must NOT be negated here — that is exactly the failure
-; the unsigned entries exist to prevent.
-
 __udiv32:
-        sta     $00C4           ; divisor low
-        stx     $00C6           ; divisor high
-        jsr     __div32_stage
-        jsr     __div32_core
-        lda     $00C0
-        ldx     $00C2
+        sta $C4                   ; divisor low, high
+        stx $C6
+        jsr Lstage2               ; dividend halves from [SSP], [SSP]+2
+        jsr Lcore32
+        lda $CC
+        ldx $CD
         rts
 
 __umod32:
-        sta     $00C4           ; divisor low
-        stx     $00C6           ; divisor high
-        jsr     __div32_stage
-        jsr     __div32_core
-        lda     $00C8
-        ldx     $00CA
+        sta $C4
+        stx $C6
+        jsr Lstage2
+        jsr Lcore32
+        lda $C8
+        ldx $CA
+        rts
+
+__div32:
+        sta $C4
+        stx $C6
+        jsr Lstage2
+        lda $C0                   ; dividend sign
+        bpl L1
+        jsr LngD
+        lda #$0001
+        sta $CE
+        clc
+        bcc L2
+L1:     lda #$0000
+        sta $CE
+L2:     lda $C4                   ; divisor sign
+        bpl L3
+        jsr LngV
+        lda #$0001
+        sta $CF
+        clc
+        bcc L4
+L3:     lda #$0000
+        sta $CF
+L4:     jsr Lcore32
+        clc                       ; negate quotient when signs differ
+        lda $CE
+        adc $CF
+        cmp #$0001
+        bne L5
+        jsr LngQ
+L5:     lda $CC
+        ldx $CD
+        rts
+
+__mod32:
+        sta $C4
+        stx $C6
+        jsr Lstage2
+        lda $C0                   ; dividend sign only
+        bpl L6
+        jsr LngD
+        lda #$0001
+        sta $CE
+        clc
+        bcc L7
+L6:     lda #$0000
+        sta $CE
+L7:     jsr Lcore32
+        lda $CE
+        bne L8
+        lda $C8
+        ldx $CA
+        rts
+L8:     jsr LngR
+        lda $C8
+        ldx $CA
+        rts
+
+; --- shared core and helpers ----------------------------------------
+
+Lstage2:
+        lda $E4                   ; cell <- [SSP] (24 bit SSP)
+        sta $EA
+        lda $E6
+        sta $EC
+        jsr __ldcell              ; low half
+        sta $C0
+        lda $EA                   ; re-stage +2 without relabeling
+        clc
+        adc #$0002
+        sta $EA
+        jsr __ldcell              ; high half
+        sta $C2
+        rts
+
+LngD:   lda $C0                   ; in-place negate of dividend
+        sta $D0
+        lda $C2
+        sta $D1
+        lda #$0000
+        sec
+        sbc $D0
+        sta $C0
+        lda #$0000
+        sbc $D1
+        sta $C2
+        rts
+
+LngV:   lda $C4                   ; in-place negate of divisor
+        sta $D0
+        lda $C6
+        sta $D1
+        lda #$0000
+        sec
+        sbc $D0
+        sta $C4
+        lda #$0000
+        sbc $D1
+        sta $C6
+        rts
+
+LngQ:   lda $CC                   ; in-place negate of quotient
+        sta $D0
+        lda $CD
+        sta $D1
+        lda #$0000
+        sec
+        sbc $D0
+        sta $CC
+        lda #$0000
+        sbc $D1
+        sta $CD
+        rts
+
+LngR:   lda $C8                   ; in-place negate of remainder
+        sta $D0
+        lda $CA
+        sta $D1
+        lda #$0000
+        sec
+        sbc $D0
+        sta $C8
+        lda #$0000
+        sbc $D1
+        sta $CA
+        rts
+
+Lcore32:
+        lda #$0000                ; remainder and quotient = 0
+        sta $C8
+        sta $CA
+        sta $CC
+        sta $CD
+        ldy #$0020                ; 32 rounds
+L32:    lda $C0                   ; dividend pair <<= 1, top bit to C
+        asl a
+        sta $C0
+        lda $C2
+        rol a
+        sta $C2
+        lda $C8                   ; bit into remainder pair, overflow to C
+        rol a
+        sta $C8
+        lda $CA
+        rol a
+        sta $CA                   ; C = 33rd bit of the remainder
+        bcs Lf32
+        sec                       ; rem -= div, probe for borrow
+        lda $C8
+        sbc $C4
+        tax
+        lda $CA
+        sbc $C6
+        bcc Lsk32
+        stx $C8
+        sta $CA                   ; C = 1: quotient bit 1
+        bcs Lb32
+Lsk32:  clc                       ; borrow: remainder kept, quotient bit 0
+        bcs Lb32                  ; always taken, forward only
+Lf32:   lda $C8                   ; 33rd bit set: subtraction is forced
+        sbc $C4
+        sta $C8
+        lda $CA
+        sbc $C6
+        sta $CA
+        sec
+        bcs Lb32                  ; always taken, forward only
+Lb32:   lda $CC                   ; quotient bit into $CC/$CD
+        rol a
+        sta $CC
+        lda $CD
+        rol a
+        sta $CD
+        dey
+        bne L32
         rts
