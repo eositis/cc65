@@ -1179,15 +1179,23 @@ static void UCGS_Shift (unsigned flags, unsigned long val, int right)
 
 
 
-static void UCGS_StaticCell (const char* L)
-/* Point $EA/$EC at static symbol expression L. uC-GS statics always live
-** in bank $02 (cfg/ucgs.cfg); ld65 truncates symbol relocs to 16 bits, so
-** the low word arrives via # and the bank byte is a constant.
+#define UCGS_AdrBank(flags, label, offs)  \
+    (((flags) & CF_ADDRMASK) == CF_ABSOLUTE ? \
+         (unsigned) ((((uintptr_t) (label)) + (offs)) >> 16) & 0xFFFFU : 2U)
+/* Bank halfword for a cell pointer: static symbol references resolve in
+** bank $02 (cfg/ucgs.cfg), but a CF_CONST address label IS the flat
+** 24-bit value, so its bank is the literal's own high word.
+*/
+
+static void UCGS_StaticCell (const char* L, unsigned Bank)
+/* Point $EA/$EC at the near address denoted by expression L with bank
+** Bank. ld65 truncates symbol relocs to 16 bits, so the low word arrives
+** via # and the bank halfword is this constant.
 */
 {
     AddCodeLine ("lda #%s", L);
     AddCodeLine ("sta $EA");
-    AddCodeLine ("lda #$0002");
+    AddCodeLine ("lda #$%04X", Bank);
     AddCodeLine ("sta $EC");
 }
 
@@ -1504,16 +1512,18 @@ static void UCGS_Compare (unsigned flags, unsigned long val, unsigned char Cmp)
     }
 
     /* Materialize the fully extended boolean. The final load of A
-    ** re-establishes the flags for the produced value.
+    ** re-establishes the flags for the produced value. Equality tests
+    ** take their true outcome by falling through, so the tail entry
+    ** must hop into the true materialization, not to the join point.
     */
-    AddCodeLine ("jmp %s", LocalLabelName (LDone));
+    AddCodeLine ("jmp %s", LocalLabelName (LTrue));
     g_defcodelabel (LFalse);
-    AddCodeLine ("lda #$0000");
     AddCodeLine ("ldx #$0000");
+    AddCodeLine ("lda #$0000");
     AddCodeLine ("jmp %s", LocalLabelName (LDone));
     g_defcodelabel (LTrue);
-    AddCodeLine ("lda #$0001");
     AddCodeLine ("ldx #$0000");
+    AddCodeLine ("lda #$0001");
     g_defcodelabel (LDone);
 
     if (!IsConst && Ordered) {
@@ -1587,7 +1597,7 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                 ** endian core the char is the low byte at the symbol
                 ** address, the mask drops the neighbour byte.
                 */
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("and #$00FF");
                 if ((flags & CF_UNSIGNED) == 0 && (flags & CF_TEST) == 0) {
@@ -1651,7 +1661,7 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                 */
                 if (flags & CF_TEST) {
                     unsigned int l = GetLocalLabel ();
-                    UCGS_StaticCell (lbuf);
+                    UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                     AddCodeLine ("jsr __ldcell");
                     AddCodeLine ("bne %s", LocalLabelName (l));
                     AddCodeLine ("lda #%s+2", lbuf);
@@ -1659,7 +1669,7 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                     AddCodeLine ("jsr __ldcell");
                     g_defcodelabel (l);
                 } else {
-                    UCGS_StaticCell (lbuf);
+                    UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                     AddCodeLine ("lda #%s+2", lbuf);
                     AddCodeLine ("sta $EA");
                     AddCodeLine ("jsr __ldcell");
@@ -1688,7 +1698,7 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                 /* Long = 2 words: low at +0, high at +2 (NOT +1!). */
                 if (flags & CF_TEST) {
                     unsigned int l = GetLocalLabel ();
-                    UCGS_StaticCell (lbuf);
+                    UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                     AddCodeLine ("jsr __ldcell");
                     AddCodeLine ("bne %s", LocalLabelName (l));
                     AddCodeLine ("lda #%s+2", lbuf);
@@ -1696,7 +1706,7 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                     AddCodeLine ("jsr __ldcell");
                     g_defcodelabel (l);
                 } else {
-                    UCGS_StaticCell (lbuf);
+                    UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                     AddCodeLine ("lda #%s+2", lbuf);
                     AddCodeLine ("sta $EA");
                     AddCodeLine ("jsr __ldcell");
@@ -2210,12 +2220,16 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
                 */
                 unsigned int Lo = GetLocalLabel ();
                 unsigned int Ld = GetLocalLabel ();
-                UCGS_StaticCell (lbuf);
+                /* Stash the byte value before the pointer setup clobbers
+                ** A: the merge below reads it back from $EE.
+                */
                 AddCodeLine ("and #$00FF");
                 AddCodeLine ("sta $EE");
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 AddCodeLine ("lda $EA");
                 AddCodeLine ("lsr a");
                 AddCodeLine ("bcs %s", LocalLabelName (Lo));
+                AddCodeLine ("lda $EA");  /* lsr shifted A: reload address */
                 AddCodeLine ("and #$FFFE");
                 AddCodeLine ("sta $EA");
                 AddCodeLine ("jsr __ldcell");
@@ -2261,8 +2275,10 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
                 /* int statics are 4 bytes wide: low half at the
                 ** label, high half at label+2 (mirrors the long arm).
                 */
-                UCGS_StaticCell (lbuf);
                 AddCodeLine ("stx $F0");
+                AddCodeLine ("sta $EE");
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
+                AddCodeLine ("lda $EE");
                 AddCodeLine ("jsr __stcell");
                 AddCodeLine ("lda #%s+2", lbuf);
                 AddCodeLine ("sta $EA");
@@ -2281,9 +2297,10 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
 
         case CF_LONG:
             if (Target == TGT_UCGS) {
-                UCGS_StaticCell (lbuf);
                 AddCodeLine ("stx $F0");
                 AddCodeLine ("sta $EE");
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
+                AddCodeLine ("lda $EE");
                 AddCodeLine ("jsr __stcell");
                 AddCodeLine ("lda #%s+2", lbuf);
                 AddCodeLine ("sta $EA");
@@ -3518,7 +3535,7 @@ void g_addstatic (unsigned flags, uintptr_t label, long offs)
 
             case CF_CHAR:
                 AddCodeLine ("sta $F6");
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("clc");
                 AddCodeLine ("adc $F6");
@@ -3529,10 +3546,11 @@ void g_addstatic (unsigned flags, uintptr_t label, long offs)
             case CF_LONG:
                 AddCodeLine ("sta $F6");
                 AddCodeLine ("stx $F7");
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $EE");
-                UCGS_StaticCell (GetLabelName (flags, label, offs + 2));
+                UCGS_StaticCell (GetLabelName (flags, label, offs + 2),
+                             UCGS_AdrBank (flags, label, offs + 2));
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $F0");
                 AddCodeLine ("lda $EE");
@@ -3640,7 +3658,7 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("lda #$%04X", (unsigned short) val);
                 }
                 AddCodeLine ("sta $F6");
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_CharRMW (flags, 1);
                 break;
 
@@ -3655,7 +3673,7 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("sta $F6");
                     AddCodeLine ("stx $F7");
                 }
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_LongRMW (1);
                 break;
 
@@ -4202,7 +4220,7 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("lda #$%04X", (unsigned short) val);
                 }
                 AddCodeLine ("sta $F6");
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_CharRMW (flags, 0);
                 break;
 
@@ -4217,7 +4235,7 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("sta $F6");
                     AddCodeLine ("stx $F7");
                 }
-                UCGS_StaticCell (lbuf);
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_LongRMW (0);
                 break;
 

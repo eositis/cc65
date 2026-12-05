@@ -70,6 +70,7 @@
 #include "global.h"
 #include "output.h"
 #include "symtab.h"
+#include "target.h"
 
 
 /*****************************************************************************/
@@ -1507,6 +1508,14 @@ void RunOpt (CodeSeg* S)
 
     /* If we shouldn't run the optimizer, bail out */
     if (!S->Optimize) {
+        return;
+    }
+
+    /* ucgs: the generic 65C02 peephole passes misread the 16-bit software
+    ** stack sequences emitted for this target and can delete entire
+    ** conditionals. Codegen output for ucgs is already final form.
+    */
+    if (Target == TGT_UCGS) {
         return;
     }
 

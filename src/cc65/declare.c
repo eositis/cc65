@@ -41,6 +41,7 @@
 #include "addrsize.h"
 #include "cpu.h"
 #include "mmodel.h"
+#include "target.h"
 #include "xmalloc.h"
 
 /* cc65 */
@@ -1387,7 +1388,14 @@ static FuncDesc* ParseFuncDecl (void)
     */
     Offs = (F->Flags & FD_VARIADIC)? 1 : 0;
 
-    if (CPU == CPU_65816) {
+    if (Target == TGT_UCGS) {
+        /* ucgs frames hold nothing but parameter slots: the JSR return
+        ** address lives on the hardware stack, the caller pops its own
+        ** argument slots and variadic calls are out of scope, so the
+        ** frame base sits at offset zero relative to SSP on entry.
+        */
+        Offs = 0;
+    } else if (CPU == CPU_65816) {
         /* there is a return address on the stack, so adjust Offs to account for it */
         Offs += 2;
     }
@@ -1400,7 +1408,12 @@ static FuncDesc* ParseFuncDecl (void)
             Sym->V.Offs = Offs;
         }
 
-        if (CPU == CPU_65816) {
+        if (Target == TGT_UCGS) {
+            /* Every expression slot is stored fully extended into its own
+            ** four byte cell, matching UCGS_Push4 exactly.
+            */
+            Size = 4;
+        } else if (CPU == CPU_65816) {
             /* 8-bit values are actually 16-bit values on stack */
             if (Size == 1) {
                 Size = 2;
