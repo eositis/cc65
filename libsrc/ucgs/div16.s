@@ -17,7 +17,7 @@
 ; the 17th bit carried in C; when it is set the subtraction is forced
 ; (a 17 bit remainder always exceeds the 16 bit divisor). The quotient
 ; shifts in through X. Scratch: dividend $C0, divisor $C4, remainder
-; $C2, quotient X, signs $CE/$CF, temp $D0. JSR/RTS preserve all flags;
+; $C2, quotient X, signs $D8/$DA, temp $DC, all even. JSR/RTS preserve all flags;
 ; $EA/$EC stage the cell, $E4/$E6 are read only.
 ;
 
@@ -58,39 +58,39 @@ __div16:
         jsr Lstage
         bpl L1                    ; dividend sign
         jsr LnegA
-        sta $D0
+        sta $DC
         lda #$0001
-        sta $CE
-        lda $D0
+        sta $D8
+        lda $DC
         clc
         bcc L2
-L1:     sta $D0
+L1:     sta $DC
         lda #$0000
-        sta $CE
-        lda $D0
+        sta $D8
+        lda $DC
 L2:     sta $C0
         lda $C4                   ; divisor sign
         bpl L3
         jsr LnegA
         sta $C4
         lda #$0001
-        sta $CF
+        sta $DA
         clc
         bcc L4
 L3:     lda #$0000
-        sta $CF
+        sta $DA
 L4:     jsr Lcore
         txa                       ; quotient magnitude
-        sta $D0
+        sta $DC
         clc                       ; differ when exactly one sign flag is 1
-        lda $CE
-        adc $CF
+        lda $D8
+        adc $DA
         cmp #$0001
         bne L5
-        lda $D0
+        lda $DC
         jsr LnegA
-        sta $D0
-L5:     lda $D0
+        sta $DC
+L5:     lda $DC
         ldx #$0000
         rts
 
@@ -99,19 +99,23 @@ __mod16:
         jsr Lstage
         bpl L6                    ; dividend sign only
         jsr LnegA
-        sta $D0
+        sta $DC
         lda #$0001
-        sta $CE
-        lda $D0
+        sta $D8
+        lda $DC
         clc
         bcc L7
-L6:     sta $D0
+L6:     sta $DC
         lda #$0000
-        sta $CE
-        lda $D0
+        sta $D8
+        lda $DC
 L7:     sta $C0
-        jsr Lcore
-        lda $CE
+        lda $C4                   ; divisor magnitude too (result sign
+        bpl L9m                   ; still follows the dividend only)
+        jsr LnegA
+        sta $C4
+L9m:    jsr Lcore
+        lda $D8
         bne L8
         lda $C2
         ldx #$0000
@@ -130,10 +134,10 @@ Lstage: lda $E4                   ; cell <- [SSP] (24 bit SSP)
         jsr __ldcell              ; A = [cell] = dividend
         rts
 
-LnegA:  sta $D0                   ; A = 0 - A (arithmetic negate)
+LnegA:  sta $DC                   ; A = 0 - A (arithmetic negate)
         lda #$0000
         sec
-        sbc $D0
+        sbc $DC
         rts
 
 Lcore:  ldx #$0000                ; quotient accumulator
