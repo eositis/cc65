@@ -769,10 +769,12 @@ void g_getimmed (unsigned Flags, unsigned long Val, long Offs)
             ** which patch 11 will address together with the other
             ** address materializers.
             */
+            /* Symbols resolve in bank $0002 (code, constants and
+            ** statics all live there), so the pointer value carries
+            ** that bank in its high word.
+            */
             const char *label = GetLabelName (Flags, Val, Offs);
-            if ((Flags & CF_TYPEMASK) == CF_LONG) {
-                AddCodeLine ("ldx #$0000");
-            }
+            AddCodeLine ("ldx #$0002");
             AddCodeLine ("lda #%s", label);
         }
         return;
@@ -1868,6 +1870,22 @@ void g_getind (unsigned Flags, unsigned Offs)
 void g_leasp (int Offs)
 /* Fetch the address of the specified symbol into the primary register */
 {
+    if (Target == TGT_UCGS) {
+        /* The frame is emulated: the address of a slot is the SSP cell
+        ** pair plus the offset, and the high word carries the stack bank
+        ** so the result is a fully extended 32 bit pointer.
+        */
+        Offs -= StackPtr;
+        AddCodeLine ("lda $E4");
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned) (Offs & 0xFFFF));
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("lda $E6");
+        AddCodeLine ("adc #$0000");
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        return;
+    }
     if (CPU == CPU_65816) {
         /* The frame is the hardware stack, so the address is S relative.
         ** The slot for Offs is addressed by the compiler as
@@ -2853,6 +2871,73 @@ void g_scale (unsigned flags, long val)
 ** pointer points to.
 */
 {
+    if (Target == TGT_UCGS) {
+        /* The primary is a full 32 bit value spread over A and X, so a
+        ** scaling shift has to fold the two halves through the direct
+        ** page stash cells; this core knows no rol x or ror x.
+        */
+        if (val > 1L) {
+            if ((val & (val - 1)) != 0) {
+                Error ("Scaling pointer arithmetic by %ld is not supported "
+                       "on this target", val);
+                return;
+            }
+            unsigned Shifts = 0;
+            long v = val;
+            while ((v >>= 1) != 0) {
+                ++Shifts;
+            }
+            while (Shifts--) {
+                AddCodeLine ("asl a");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("txa");
+                AddCodeLine ("rol a");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+            }
+        } else if (val < -1L) {
+            if ((val & (val - 1)) != 0) {
+                Error ("Scaling pointer arithmetic by %ld is not supported "
+                       "on this target", val);
+                return;
+            }
+            unsigned Shifts = 0;
+            long v = -val;
+            while ((v >>= 1) != 0) {
+                ++Shifts;
+            }
+            if ((flags & CF_UNSIGNED) == 0) {
+                /* Arithmetic shift: each bit reseeds the sign mask from
+                ** X, then hands X's outgoing bit to the low half via
+                ** the carry, which ora and lda keep alive.
+                */
+                while (Shifts--) {
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("asl a");
+                    AddCodeLine ("lda #$0000");
+                    AddCodeLine ("ror a");
+                    AddCodeLine ("sta $F0");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("lsr a");
+                    AddCodeLine ("ora $F0");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                    AddCodeLine ("ror a");
+                }
+            } else {
+                while (Shifts--) {
+                    AddCodeLine ("sta $EE");
+                    AddCodeLine ("txa");
+                    AddCodeLine ("lsr a");
+                    AddCodeLine ("tax");
+                    AddCodeLine ("lda $EE");
+                    AddCodeLine ("ror a");
+                }
+            }
+        }
+        return;
+    }
     if (CPU == CPU_65816) {
         /* The primary is A = low word, X = high word for long, A only for
         ** int. Positive val scales up (multiply), negative val scales down
@@ -4147,6 +4232,55 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
     Offs -= StackPtr;
     CheckLocalOffs (Offs);
 
+    if (Target == TGT_UCGS) {
+        /* slot -= rhs; result = new slot value. Same layout as
+        ** g_addeqlocal; the subtraction order is slot - rhs.
+        */
+        switch (flags & CF_TYPEMASK) {
+
+            case CF_CHAR:
+                if (flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned short) val);
+                }
+                AddCodeLine ("sta $F6");
+                UCGS_LdA (Offs);
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $F6");
+                g_regchar (flags);
+                UCGS_StA (Offs);
+                break;
+
+            case CF_INT:
+            case CF_LONG:
+                if (flags & CF_CONST) {
+                    g_getimmed (flags | CF_CONST, val, 0);
+                }
+                AddCodeLine ("sta $F6");
+                AddCodeLine ("stx $F7");
+                UCGS_Stage (Offs);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $EE");
+                UCGS_Stage (Offs + 2);
+                AddCodeLine ("jsr __ldcell");
+                AddCodeLine ("sta $F0");
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("sec");
+                AddCodeLine ("sbc $F6");
+                AddCodeLine ("sta $EE");
+                AddCodeLine ("lda $F0");
+                AddCodeLine ("sbc $F7");
+                AddCodeLine ("tax");
+                AddCodeLine ("lda $EE");
+                UCGS_StA (Offs);
+                UCGS_StX (Offs + 2);
+                break;
+
+            default:
+                typeerror (flags);
+        }
+        return;
+    }
+
     if (CPU == CPU_65816) {
         /* Object slots are wide (char slots hold the extended value), so
         ** subtract at object width and normalize chars afterwards.
@@ -4216,54 +4350,6 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
         return;
     }
 
-    if (Target == TGT_UCGS) {
-        /* slot -= rhs; result = new slot value. Same layout as
-        ** g_addeqlocal; the subtraction order is slot - rhs.
-        */
-        switch (flags & CF_TYPEMASK) {
-
-            case CF_CHAR:
-                if (flags & CF_CONST) {
-                    AddCodeLine ("lda #$%04X", (unsigned short) val);
-                }
-                AddCodeLine ("sta $F6");
-                UCGS_LdA (Offs);
-                AddCodeLine ("sec");
-                AddCodeLine ("sbc $F6");
-                g_regchar (flags);
-                UCGS_StA (Offs);
-                break;
-
-            case CF_INT:
-            case CF_LONG:
-                if (flags & CF_CONST) {
-                    g_getimmed (flags | CF_CONST, val, 0);
-                }
-                AddCodeLine ("sta $F6");
-                AddCodeLine ("stx $F7");
-                UCGS_Stage (Offs);
-                AddCodeLine ("jsr __ldcell");
-                AddCodeLine ("sta $EE");
-                UCGS_Stage (Offs + 2);
-                AddCodeLine ("jsr __ldcell");
-                AddCodeLine ("sta $F0");
-                AddCodeLine ("lda $EE");
-                AddCodeLine ("sec");
-                AddCodeLine ("sbc $F6");
-                AddCodeLine ("sta $EE");
-                AddCodeLine ("lda $F0");
-                AddCodeLine ("sbc $F7");
-                AddCodeLine ("tax");
-                AddCodeLine ("lda $EE");
-                UCGS_StA (Offs);
-                UCGS_StX (Offs + 2);
-                break;
-
-            default:
-                typeerror (flags);
-        }
-        return;
-    }
 
     /* Check the size and determine operation */
     switch (flags & CF_TYPEMASK) {
@@ -4312,7 +4398,6 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
             typeerror (flags);
     }
 }
-
 
 
 void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
@@ -4493,6 +4578,30 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
 void g_addaddr_local (unsigned flags attribute ((unused)), int offs)
 /* Add the address of a local variable to ax */
 {
+    if (Target == TGT_UCGS) {
+        /* Primary plus equals SSP + offs, 32 bit wide; the high word
+        ** accumulates the stack bank halfword together with the whole
+        ** carry chain, which survives because loads and stores never
+        ** touch the carry flag on this core.
+        */
+        offs -= StackPtr;
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("lda $E4");
+        AddCodeLine ("clc");
+        AddCodeLine ("adc #$%04X", (unsigned) (offs & 0xFFFF));
+        AddCodeLine ("adc $EE");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("ldx $F0");
+        AddCodeLine ("lda $E6");
+        AddCodeLine ("adc #$0000");
+        AddCodeLine ("sta $F0");
+        AddCodeLine ("txa");
+        AddCodeLine ("adc $F0");
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        return;
+    }
     if (CPU == CPU_65816) {
         /* The address of a slot is the hardware stack pointer plus the
         ** distance to the slot (one past the saved flags byte).
@@ -4546,6 +4655,27 @@ void g_addaddr_static (unsigned flags, uintptr_t label, long offs)
     const char* lbuf = GetLabelName (flags, label, offs);
 
     /* Add the address to the current ax value */
+    if (Target == TGT_UCGS) {
+        /* Statics live in bank $0002, which forms the high word of the
+        ** addend; the carry from the low halfword add propagates into
+        ** it and on into X.
+        */
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("stx $F0");
+        AddCodeLine ("lda #%s", lbuf);
+        AddCodeLine ("clc");
+        AddCodeLine ("adc $EE");
+        AddCodeLine ("sta $EE");
+        AddCodeLine ("ldx $F0");
+        AddCodeLine ("lda #$0002");
+        AddCodeLine ("adc #$0000");
+        AddCodeLine ("sta $F0");
+        AddCodeLine ("txa");
+        AddCodeLine ("adc $F0");
+        AddCodeLine ("tax");
+        AddCodeLine ("lda $EE");
+        return;
+    }
     if (CPU == CPU_65816) {
         AddCodeLine("clc");
         AddCodeLine("adc #%s", lbuf);
@@ -4572,12 +4702,14 @@ void g_save (unsigned flags)
 /* Copy primary register to hold register. */
 {
     if (Target == TGT_UCGS) {
-        /* DP slots $F2/$F4 (crt0.s owns the DP map). */
+        /* DP slots $F2/$F4 (crt0.s owns the DP map). Every expression
+        ** value on this target, char included, occupies the full 32 bit
+        ** primary, so the sign mirror travels with it into the hold
+        ** slots or g_restore hands back a half-loaded primary.
+        */
         switch (flags & CF_TYPEMASK) {
             case CF_CHAR:
             case CF_INT:
-                AddCodeLine ("sta $F2");
-                break;
             case CF_LONG:
                 AddCodeLine ("sta $F2");
                 AddCodeLine ("stx $F4");
@@ -4643,8 +4775,6 @@ void g_restore (unsigned flags)
         switch (flags & CF_TYPEMASK) {
             case CF_CHAR:
             case CF_INT:
-                AddCodeLine ("lda $F2");
-                break;
             case CF_LONG:
                 AddCodeLine ("ldx $F4");
                 AddCodeLine ("lda $F2");
