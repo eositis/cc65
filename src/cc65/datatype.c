@@ -39,6 +39,7 @@
 #include "addrsize.h"
 #include "check.h"
 #include "mmodel.h"
+#include "target.h"
 #include "xmalloc.h"
 
 /* cc65 */
@@ -515,14 +516,18 @@ unsigned TypeOf (const Type* T)
             return CF_CHAR | CF_UNSIGNED;
 
         case T_SHORT:
-            return CF_INT;
+            /* The ucgs int is four bytes wide, so short cannot share
+            ** its code: a short object owns two bytes, and the CF_SHORT
+            ** arms load and store exactly those.
+            */
+            return (Target == TGT_UCGS)? CF_SHORT : CF_INT;
 
         case T_INT:
         case T_ENUM:
             return (SizeOfInt > 2)? CF_LONG : CF_INT;
 
         case T_USHORT:
-            return CF_INT | CF_UNSIGNED;
+            return ((Target == TGT_UCGS)? CF_SHORT : CF_INT) | CF_UNSIGNED;
 
         case T_UINT:
         case T_PTR:

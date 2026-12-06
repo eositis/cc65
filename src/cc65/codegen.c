@@ -297,6 +297,14 @@ unsigned sizeofarg (unsigned flags)
         case CF_INT:
             return (Target == TGT_UCGS)? 4 : 2;
 
+        case CF_SHORT:
+            /* A short object owns two bytes, but its expression slot
+            ** follows the char rule: the fully extended primary is
+            ** handed over in four bytes, which is what helper code
+            ** reads back and frees. Only ever seen on ucgs.
+            */
+            return 4;
+
         case CF_LONG:
             return 4;
 
@@ -901,6 +909,7 @@ void g_getimmed (unsigned Flags, unsigned long Val, long Offs)
 
 
 static void g_regchar (unsigned Flags);
+static void g_regshort (unsigned Flags);
 
 /* ------------------------------------------------------------------------ */
 /* uC-GS target (ucgs) code generation helpers.                             */
@@ -952,12 +961,20 @@ static void UCGS_StA (int Offs)
 }
 
 static void UCGS_StX (int Offs)
-/* Store X into the 16-bit slot at SSP + Offs. */
+/* Store X into the 16-bit slot at SSP + Offs. The primary must survive
+** the call: upstream store helpers never disturb it, and g_test tails
+** rely on A (low half) being intact right after g_putlocal. Park A in
+** the X-stash cell first, stage the operand (staging clobbers A, so
+** the txa that feeds the cell store must come after it) and reload
+** both halves afterwards. X itself survives staging and __stcell, so
+** the mirror needs no repair.
+*/
 {
-    AddCodeLine ("stx $F0");
+    AddCodeLine ("sta $F0");
     UCGS_Stage (Offs);
-    AddCodeLine ("lda $F0");
+    AddCodeLine ("txa");
     AddCodeLine ("jsr __stcell");
+    AddCodeLine ("lda $F0");
 }
 
 static void UCGS_MirrorX (unsigned flags)
@@ -971,11 +988,25 @@ static void UCGS_MirrorX (unsigned flags)
     if (flags & (CF_UNSIGNED | CF_TEST)) {
         AddCodeLine ("ldx #$0000");
     } else {
+        /* The mirror byte comes from bit 15 of the extended value. The
+        ** asl then sbc trick reads the carry the shift sets, but the
+        ** subtract inverts it again: carry set means negative yet sbc
+        ** with carry set yields zero. A compare against #$8000 sets
+        ** carry for exactly the negative half of the address space, so
+        ** the spread goes through an explicit branch like g_regchar.
+        */
+        unsigned int LNeg = GetLocalLabel ();
+        unsigned int LJoin = GetLocalLabel ();
         AddCodeLine ("sta $F0");
-        AddCodeLine ("asl a");
+        AddCodeLine ("cmp #$8000");
+        AddCodeLine ("bcs %s", LocalLabelName (LNeg));
         AddCodeLine ("lda #$0000");
-        AddCodeLine ("sbc #$0000");
         AddCodeLine ("tax");
+        AddCodeLine ("jmp %s", LocalLabelName (LJoin));
+        g_defcodelabel (LNeg);
+        AddCodeLine ("lda #$FFFF");
+        AddCodeLine ("tax");
+        g_defcodelabel (LJoin);
         AddCodeLine ("lda $F0");
     }
 }
@@ -1016,6 +1047,12 @@ static void UCGS_Push4 (void)
     UCGS_Stage (2);
     AddCodeLine ("lda $F0");
     AddCodeLine ("jsr __stcell");
+    /* Restore the low half: __stcell preserves X, so the pair A:X again
+    ** holds the pushed value. Callers like PushAddr rely on the primary
+    ** surviving the push; the tail above leaves A at the high half, so
+    ** the reload is part of the contract, mirroring UCGS_Push2.
+    */
+    AddCodeLine ("lda $EE");
 }
 
 static void UCGS_AddSSP (int Delta)
@@ -1228,8 +1265,12 @@ static void UCGS_CharRMW (unsigned Flags, int IsAdd)
     AddCodeLine ("ora $F0");
     AddCodeLine ("jsr __stcell");
     AddCodeLine ("lda $F0");
-    AddCodeLine ("clc");
-    AddCodeLine ("bcc %s", LocalLabelName (LEnd));
+    /* Join the odd path unconditionally. The old clc/bcc pair only
+    ** skipped because clc forced the test true, and the distance over
+    ** the odd block now exceeds the long-branch macro's size estimate,
+    ** so a plain jmp is both the honest form and the safe one.
+    */
+    AddCodeLine ("jmp %s", LocalLabelName (LEnd));
 
     /* Odd: the target is the high half of the aligned halfword below. */
     g_defcodelabel (LOdd);
@@ -1306,14 +1347,23 @@ static void UCGS_LongRMW (int IsAdd)
     AddCodeLine ("clc");
     AddCodeLine ("adc #$0002");
     AddCodeLine ("sta $EA");
+    /* Fold the captured carry/borrow into the operand high halfword
+    ** first: carry and operand high are addends of the SAME halfword,
+    ** so they must be summed into a single operand before the
+    ** read-modify-write. Two chained adc (or sbc) instructions feed
+    ** the intermediate carry out of this very halfword back into it,
+    ** corrupting every wraparound (0xFFFF + 1 became 0x1_0001).
+    */
+    AddCodeLine ("lda $F0");
+    AddCodeLine ("clc");
+    AddCodeLine ("adc $F8");
+    AddCodeLine ("sta $F8");
     AddCodeLine ("jsr __ldcell");
     if (IsAdd) {
         AddCodeLine ("clc");
-        AddCodeLine ("adc $F0");
         AddCodeLine ("adc $F8");
     } else {
         AddCodeLine ("sec");
-        AddCodeLine ("sbc $F0");
         AddCodeLine ("sbc $F8");
     }
     AddCodeLine ("jsr __stcell");
@@ -1418,21 +1468,19 @@ static void UCGS_Compare (unsigned flags, unsigned long val, unsigned char Cmp)
     }
 
     if (Signed) {
+        /* The sign bit is bit 31 of the fully extended value, so the flip
+        ** may only touch the high halfwords.  Inverting bit 15 of a low
+        ** halfword as well scrambles the order whenever the high halves
+        ** are equal, which is exactly where the low half decides.
+        */
         if (!IsConst) {
-            AddCodeLine ("lda #$8000");
-            AddCodeLine ("eor $C0");
-            AddCodeLine ("sta $C0");
             AddCodeLine ("lda #$8000");
             AddCodeLine ("eor $C2");
             AddCodeLine ("sta $C2");
         }
         AddCodeLine ("lda #$8000");
-        AddCodeLine ("eor $EE");
-        AddCodeLine ("sta $EE");
-        AddCodeLine ("lda #$8000");
         AddCodeLine ("eor $F0");
         AddCodeLine ("sta $F0");
-        RhsLo ^= 0x8000;
         RhsHi ^= 0x8000;
     }
 
@@ -1481,14 +1529,28 @@ static void UCGS_Compare (unsigned flags, unsigned long val, unsigned char Cmp)
 
     } else if (IsConst) {
 
-        AddCodeLine ("lda $EE");
-        AddCodeLine ("%s", LoCmp);
-        AddCodeLine (Cmp == UCGS_CMP_EQ? "bne %s" : "beq %s",
-                     LocalLabelName (LFalse));
-        AddCodeLine ("lda $F0");
-        AddCodeLine ("%s", HiCmp);
-        AddCodeLine (Cmp == UCGS_CMP_EQ? "bne %s" : "beq %s",
-                     LocalLabelName (LFalse));
+        /* Both halves must match to establish equality, so a low half
+        ** mismatch jumps to the false materialization for EQ. For NE the
+        ** polarities invert per half, not per chain: a low half mismatch
+        ** is decisive for true, and the high half only decides when the
+        ** low half was equal (De Morgan). The existing tail jump into
+        ** LTrue catches a high half mismatch in the NE case.
+        */
+        if (Cmp == UCGS_CMP_EQ) {
+            AddCodeLine ("lda $EE");
+            AddCodeLine ("%s", LoCmp);
+            AddCodeLine ("bne %s", LocalLabelName (LFalse));
+            AddCodeLine ("lda $F0");
+            AddCodeLine ("%s", HiCmp);
+            AddCodeLine ("bne %s", LocalLabelName (LFalse));
+        } else {
+            AddCodeLine ("lda $EE");
+            AddCodeLine ("%s", LoCmp);
+            AddCodeLine ("bne %s", LocalLabelName (LTrue));
+            AddCodeLine ("lda $F0");
+            AddCodeLine ("%s", HiCmp);
+            AddCodeLine ("beq %s", LocalLabelName (LFalse));
+        }
 
     } else {
 
@@ -1593,21 +1655,16 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
 
         case CF_CHAR:
             if (Target == TGT_UCGS) {
-                /* Byte object: the cell fetch is 16-bit; on the little
-                ** endian core the char is the low byte at the symbol
-                ** address, the mask drops the neighbour byte.
+                /* Byte object: the cell fetch is 16-bit, so the byte at
+                ** an odd symbol address sits in the high half of the
+                ** aligned cell below it. The parity helper loads the
+                ** aligned halfword, extracts the byte and normalizes
+                ** the sign or zero extension; $EA/$EC may be retargeted
+                ** by one byte, which is safe because every use stages
+                ** the cell pointer first.
                 */
                 UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
-                AddCodeLine ("jsr __ldcell");
-                AddCodeLine ("and #$00FF");
-                if ((flags & CF_UNSIGNED) == 0 && (flags & CF_TEST) == 0) {
-                    unsigned int l = GetLocalLabel ();
-                    AddCodeLine ("cmp #$0080");
-                    AddCodeLine ("bcc %s", LocalLabelName (l));
-                    AddCodeLine ("sbc #$0100");
-                    g_defcodelabel (l);
-                }
-                UCGS_MirrorX (flags);
+                UCGS_CharLd (flags);
                 break;
             }
             if (CPU == CPU_65816) {
@@ -1651,6 +1708,22 @@ void g_getstatic (unsigned flags, uintptr_t label, long offs)
                     g_defcodelabel (L);
                 }
             }
+            break;
+
+        case CF_SHORT:
+            if (Target == TGT_UCGS) {
+                /* A short owns exactly two bytes: the cell fetch takes
+                ** the halfword at the symbol and never the word of a
+                ** neighbouring object that the four byte int path
+                ** would drag in. X gets the matching extension so the
+                ** pair stays a fully extended primary.
+                */
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
+                AddCodeLine ("jsr __ldcell");
+                UCGS_MirrorX (flags);
+                break;
+            }
+            typeerror (flags);
             break;
 
         case CF_INT:
@@ -1756,11 +1829,13 @@ void g_getlocal (unsigned Flags, int Offs)
 /* Fetch specified local object (local var). */
 {
     if (Target == TGT_UCGS) {
-        /* Char locals live in 2 byte slots holding the byte zero
-        ** extended into the halfword (ParseAutoDecl rounds them up for
-        ** the 16 bit staging cell); int, long and pointer locals sit
-        ** in 4 byte slots, low word at Offs, high word at Offs+2. No
-        ** hardware stack slots.
+        /* Char locals live in 4 byte slots holding the fully extended
+        ** value; the low halfword at the slot start carries the byte
+        ** and the sign or zero lane above it (ParseAutoDecl rounds the
+        ** reservation up to match UCGS_Push4); short locals sit in
+        ** their own 2 byte halfword slots; int, long and pointer
+        ** locals sit in 4 byte slots, low word at Offs, high word at
+        ** Offs+2. No hardware stack slots.
         */
         Offs -= StackPtr;
         switch (Flags & CF_TYPEMASK) {
@@ -1774,6 +1849,13 @@ void g_getlocal (unsigned Flags, int Offs)
                     AddCodeLine ("sbc #$0100");
                     g_defcodelabel (l);
                 }
+                UCGS_MirrorX (Flags);
+                break;
+            case CF_SHORT:
+                /* The two byte slot holds the whole value; X receives
+                ** the matching extension to complete the primary.
+                */
+                UCGS_LdA (Offs);
                 UCGS_MirrorX (Flags);
                 break;
             case CF_INT:
@@ -1922,6 +2004,15 @@ void g_getind (unsigned Flags, unsigned Offs)
 
             case CF_CHAR:
                 UCGS_CharLd (Flags);
+                break;
+
+            case CF_SHORT:
+                /* The halfword at the cell is the whole short object;
+                ** X picks up its extension and the bytes of whatever
+                ** follows belong to someone else.
+                */
+                AddCodeLine ("jsr __ldcell");
+                UCGS_MirrorX (Flags);
                 break;
 
             case CF_INT:
@@ -2255,6 +2346,7 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
                 AddCodeLine ("ora $F6");
                 g_defcodelabel (Ld);
                 AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda $EE");   /* primary survives the store */
                 break;
             }
             if (CPU == CPU_65816) {
@@ -2268,6 +2360,23 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
             }
 
             AddCodeLine ("sta %s", lbuf);
+            break;
+
+        case CF_SHORT:
+            if (Target == TGT_UCGS) {
+                /* Halfword store through the cell: exactly the two
+                ** bytes of the short change, the neighbour keeps its
+                ** own half, and the primary survives as every store
+                ** contract demands.
+                */
+                AddCodeLine ("sta $EE");
+                UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
+                AddCodeLine ("lda $EE");
+                AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda $EE");   /* primary survives the store */
+                break;
+            }
+            typeerror (flags);
             break;
 
         case CF_INT:
@@ -2284,6 +2393,7 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
                 AddCodeLine ("sta $EA");
                 AddCodeLine ("lda $F0");
                 AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda $EE");   /* primary survives the store */
                 break;
             }
             if (CPU == CPU_65816) {
@@ -2306,6 +2416,7 @@ void g_putstatic (unsigned flags, uintptr_t label, long offs)
                 AddCodeLine ("sta $EA");
                 AddCodeLine ("lda $F0");
                 AddCodeLine ("jsr __stcell");
+                AddCodeLine ("lda $EE");   /* primary survives the store */
                 break;
             }
             if (CPU == CPU_65816) {
@@ -2368,6 +2479,21 @@ void g_putlocal (unsigned Flags, int Offs, long Val)
             }
             AddCodeLine ("ldy #$%02X", Offs);
             AddCodeLine ("sta (sp),y");
+            break;
+
+        case CF_SHORT:
+            if (Target == TGT_UCGS) {
+                /* 2 byte slot: the low halfword of the primary is the
+                ** whole value; the extension in X is rederived by the
+                ** load arms, so storing the halfword is enough.
+                */
+                if (Flags & CF_CONST) {
+                    AddCodeLine ("lda #$%04X", (unsigned) Val & 0xFFFF);
+                }
+                UCGS_StA (Offs);
+                break;
+            }
+            typeerror (Flags);
             break;
 
         case CF_INT:
@@ -2506,6 +2632,23 @@ void g_putind (unsigned Flags, unsigned Offs)
                 AddCodeLine ("lda $F6");
                 AddCodeLine ("sta $EE");
                 UCGS_CharSt ();
+                /* CharSt reads the byte from $EE and clobbers A, X and
+                ** $F6 on the odd path: reload the primary from $EE and
+                ** the high extension from its $F8 stash.
+                */
+                AddCodeLine ("ldx $F8");
+                AddCodeLine ("lda $EE");
+                break;
+
+            case CF_SHORT:
+                /* A short owns the two bytes at the cell: one halfword
+                ** store, and whatever shares the word stays untouched.
+                */
+                AddCodeLine ("lda $F6");
+                AddCodeLine ("jsr __stcell");
+                /* Staging the pointer clobbered A and X: reload both. */
+                AddCodeLine ("ldx $F8");
+                AddCodeLine ("lda $F6");
                 break;
 
             case CF_INT:
@@ -2518,6 +2661,9 @@ void g_putind (unsigned Flags, unsigned Offs)
                 AddCodeLine ("sta $EA");
                 AddCodeLine ("lda $F8");
                 AddCodeLine ("jsr __stcell");
+                /* Staging the pointer clobbered A and X: reload both. */
+                AddCodeLine ("ldx $F8");
+                AddCodeLine ("lda $F6");
                 break;
 
             default:
@@ -2787,11 +2933,23 @@ static void g_regchar (unsigned Flags)
         if (Flags & CF_UNSIGNED) {
             AddCodeLine ("ldx #$0000");
         } else {
+            /* A compare with #$0080 leaves carry set for bytes >= $80,
+            ** i.e. exactly the negative chars. The sbb mask trick would
+            ** invert that carry and strip the sign instead of spreading
+            ** it, so the spread goes through an explicit branch.
+            */
+            unsigned int LPos = GetLocalLabel ();
+            unsigned int LMerge = GetLocalLabel ();
             AddCodeLine ("sta $EE");
             AddCodeLine ("cmp #$0080");
-            AddCodeLine ("lda #$0000");
-            AddCodeLine ("sbc #$0000");
+            AddCodeLine ("bcc %s", LocalLabelName (LPos));
+            AddCodeLine ("lda #$FFFF");
             AddCodeLine ("sta $F0");
+            AddCodeLine ("jmp %s", LocalLabelName (LMerge));
+            g_defcodelabel (LPos);
+            AddCodeLine ("lda #$0000");
+            AddCodeLine ("sta $F0");
+            g_defcodelabel (LMerge);
             AddCodeLine ("lda #$FF00");
             AddCodeLine ("and $F0");
             AddCodeLine ("ora $EE");
@@ -2827,6 +2985,22 @@ static void g_regchar (unsigned Flags)
         AddCodeLine ("dex");
         g_defcodelabel (L);
     }
+}
+
+
+
+static void g_regshort (unsigned Flags)
+/* Make sure, the value in the primary register is in the range of a
+** short. Truncate if necessary. CF_SHORT is a ucgs-only code: there a
+** short owns exactly two bytes, so the low halfword of A is the value
+** and X takes the matching sign or zero extension of that halfword.
+*/
+{
+    if (Target == TGT_UCGS) {
+        UCGS_MirrorX (Flags);
+        return;
+    }
+    typeerror (Flags);
 }
 
 
@@ -3029,6 +3203,11 @@ unsigned g_typecast (unsigned lhs, unsigned rhs)
             case CF_INT:
                 /* We must promote the primary register to int */
                 g_regint (rhs);
+                break;
+
+            case CF_SHORT:
+                /* We must truncate the primary register to short */
+                g_regshort (lhs);
                 break;
 
             case CF_CHAR:
@@ -5104,7 +5283,8 @@ static void oper (unsigned Flags, unsigned long Val, const char* const* Subs)
 void g_test (unsigned flags)
 /* Test the value in the primary and set the condition codes */
 {
-    if (Target == TGT_UCGS && (flags & CF_TYPEMASK) == CF_INT) {
+    if (Target == TGT_UCGS && ((flags & CF_TYPEMASK) == CF_INT ||
+                               (flags & CF_TYPEMASK) == CF_SHORT)) {
         /* 32-bit zero test: A holds bits 0..15, X bits 16..31. The char
         ** (cmp #0) and long (__tst32) paths below are already correct.
         */
@@ -5181,7 +5361,8 @@ void g_push (unsigned flags, unsigned long val)
                 /* Every value class occupies a four byte slot. For the
                 ** narrow types g_getimmed produces the sign or zero
                 ** extended 32 bit form in the primary register, so the
-                ** slot content is the promoted value.
+                ** slot content is the promoted value; a short travels
+                ** as its extended halfword in exactly the same shape.
                 */
                 g_getimmed (flags, val, 0);
                 UCGS_Push4 ();
@@ -5189,6 +5370,7 @@ void g_push (unsigned flags, unsigned long val)
         } else {
             switch (flags & CF_TYPEMASK) {
                 case CF_CHAR:
+                case CF_SHORT:
                 case CF_INT:
                 case CF_LONG:
                     UCGS_Push4 ();
@@ -7479,16 +7661,21 @@ void g_bneg (unsigned flags)
     if (Target == TGT_UCGS) {
         unsigned L1 = GetLocalLabel ();
         unsigned L2 = GetLocalLabel ();
+        /* X carries the extension mirror, so it must be set on both
+        ** paths; but no X loader sets flags the way the consumer needs.
+        ** The materialization therefore puts X first and the A load
+        ** last on every path, so N/Z mirror the result byte.
+        */
         AddCodeLine ("stx $F0");
         AddCodeLine ("ora $F0");
         AddCodeLine ("beq %s", LocalLabelName (L1));
+        AddCodeLine ("ldx #$0000");
         AddCodeLine ("lda #$0000");
-        AddCodeLine ("clc");
-        AddCodeLine ("bcc %s", LocalLabelName (L2));
+        AddCodeLine ("jmp %s", LocalLabelName (L2));
         g_defcodelabel (L1);
+        AddCodeLine ("ldx #$0000");
         AddCodeLine ("lda #$0001");
         g_defcodelabel (L2);
-        AddCodeLine ("ldx #$0000");
         return;
     }
 

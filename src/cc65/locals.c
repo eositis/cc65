@@ -34,6 +34,7 @@
 
 
 /* common */
+#include "target.h"
 #include "xmalloc.h"
 #include "xsprintf.h"
 
@@ -191,13 +192,41 @@ static void ParseAutoDecl (Declaration* Decl)
     unsigned Size = SizeOf (Decl->Type);
 
     if (CPU == CPU_65816 && Size == 1) {
-        /* The 65816 pushes and pulls in 16 bit units, so a char occupies a
-        ** two byte slot on the hardware stack. Reserve the same amount that
-        ** the push will actually allocate, otherwise the symbol offset and
-        ** the physical slot drift apart by one byte. sizeofarg () reports
-        ** the same 2 bytes for CF_CHAR on this CPU.
+        if (Target == TGT_UCGS && IS_Get (&StaticLocals) == 0) {
+            /* The frozen ucgs ABI hands every char value a fully
+            ** extended four byte expression slot: initialisers travel
+            ** through UCGS_Push4 and consumers pop four bytes, so the
+            ** reservation must match that stride. Otherwise the symbol
+            ** offset and the physical slot drift apart by two bytes
+            ** per char local and the next slot's high halfword gets
+            ** read where this slot's low halfword lives. Statics keep
+            ** the plain byte plus padding below.
+            */
+            Size = 4;
+        } else {
+            /* The 65816 pushes and pulls in 16 bit units, so a char
+            ** occupies a two byte slot on the hardware stack. Reserve
+            ** the same amount that the push will actually allocate,
+            ** otherwise the symbol offset and the physical slot drift
+            ** apart by one byte. sizeofarg () reports the same 2 bytes
+            ** for CF_CHAR on this CPU.
+            */
+            Size = 2;
+        }
+    }
+
+    if (CPU == CPU_65816 && Target == TGT_UCGS && IS_Get (&StaticLocals) == 0 &&
+        Size == 2 && (TypeOf (Decl->Type) & CF_TYPEMASK) == CF_SHORT) {
+        /* A short travels exactly like a char on ucgs: initialisers
+        ** push the fully extended value through UCGS_Push4, binary
+        ** operators hand the pushed lhs over in four bytes, and the
+        ** callees' parameter slots are four bytes wide, so sizeofarg
+        ** (CF_SHORT) is four and the reservation must match it. Only
+        ** the slot widens; the object semantics stay two bytes, every
+        ** CF_SHORT load and store reads and writes just the low
+        ** halfword where the value lives.
         */
-        Size = 2;
+        Size = 4;
     }
 
     /* Check if this is a variable on the stack or in static memory */

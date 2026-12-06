@@ -58,6 +58,12 @@
 ** larger one by or'ing it into the existing one.
 ** Note^2: The actual type including the sign flag is in the lower bits, so
 ** we can mask the information and use them as a table index.
+**
+** CF_SHORT exists because the ucgs target remaps int to four bytes: a
+** short must stay a true sixteen bit object there, so its loads and
+** stores touch exactly the two bytes of the object instead of the four
+** that the CF_INT arms emit. Every other target maps short onto CF_INT
+** in TypeOf () and never sees this code.
 */
 #define CF_NONE         0x0000  /* No special flags */
 
@@ -65,6 +71,7 @@
 #define CF_CHAR         0x0003  /* Operation on characters */
 #define CF_INT          0x0001  /* Operation on ints */
 #define CF_PTR          CF_INT  /* Alias for readability */
+#define CF_SHORT        0x0002  /* Operation on shorts (ucgs only) */
 #define CF_LONG         0x0000  /* Operation on longs */
 #define CF_FLOAT        0x0004  /* Operation on a float */
 
