@@ -1275,7 +1275,7 @@ static void UCGS_CharRMW (unsigned Flags, int IsAdd)
 
 static void UCGS_LongRMW (int IsAdd)
 /* 32-bit read-modify-write at the cell; the operand halves live in
-** $F6/$F7 and must not alias the staging registers. The low-half carry
+** $F6/$F8 and must not alias the staging registers. The low-half carry
 ** (add) or borrow (sub) is captured in $F0 before re-staging the cell to
 ** addr+2, because UCGS-style staging rewrites the carry flag.
 */
@@ -1310,11 +1310,11 @@ static void UCGS_LongRMW (int IsAdd)
     if (IsAdd) {
         AddCodeLine ("clc");
         AddCodeLine ("adc $F0");
-        AddCodeLine ("adc $F7");
+        AddCodeLine ("adc $F8");
     } else {
         AddCodeLine ("sec");
         AddCodeLine ("sbc $F0");
-        AddCodeLine ("sbc $F7");
+        AddCodeLine ("sbc $F8");
     }
     AddCodeLine ("jsr __stcell");
     AddCodeLine ("tax");
@@ -2482,7 +2482,7 @@ void g_putind (unsigned Flags, unsigned Offs)
         ** write the value at the target and free the slot.
         */
         AddCodeLine ("sta $F6");
-        AddCodeLine ("stx $F7");
+        AddCodeLine ("stx $F8");
         UCGS_Stage (0);
         AddCodeLine ("jsr __ldcell");
         AddCodeLine ("sta $EE");
@@ -2516,14 +2516,14 @@ void g_putind (unsigned Flags, unsigned Offs)
                 AddCodeLine ("clc");
                 AddCodeLine ("adc #$0002");
                 AddCodeLine ("sta $EA");
-                AddCodeLine ("lda $F7");
+                AddCodeLine ("lda $F8");
                 AddCodeLine ("jsr __stcell");
                 break;
 
             default:
                 typeerror (Flags);
         }
-        UCGS_AddSSP (CFIntVal ());
+        UCGS_AddSSP (sizeofarg (CFIntVal ()));
         pop (CFIntVal ());
         return;
     }
@@ -3406,7 +3406,7 @@ void g_addlocal (unsigned flags, int offs)
     if (Target == TGT_UCGS) {
         /* Software stack: the slot at SSP + offs holds a fully extended
         ** value. Spill the primary, load the slot through the cell helper
-        ** and add it with direct-page arithmetic ($F6/$F7 are the scratch
+        ** and add it with direct-page arithmetic ($F6..$F9 are the scratch
         ** halfwords). CHAR slots are two bytes holding the full value, so
         ** char adds as one halfword; int and long slots are four bytes and
         ** add as two halfwords.
@@ -3424,7 +3424,7 @@ void g_addlocal (unsigned flags, int offs)
             case CF_INT:
             case CF_LONG:
                 AddCodeLine ("sta $F6");
-                AddCodeLine ("stx $F7");
+                AddCodeLine ("stx $F8");
                 UCGS_Stage (offs);
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $EE");
@@ -3436,7 +3436,7 @@ void g_addlocal (unsigned flags, int offs)
                 AddCodeLine ("adc $F6");
                 AddCodeLine ("sta $EE");
                 AddCodeLine ("lda $F0");
-                AddCodeLine ("adc $F7");
+                AddCodeLine ("adc $F8");
                 AddCodeLine ("tax");
                 AddCodeLine ("lda $EE");
                 break;
@@ -3545,7 +3545,7 @@ void g_addstatic (unsigned flags, uintptr_t label, long offs)
             case CF_INT:
             case CF_LONG:
                 AddCodeLine ("sta $F6");
-                AddCodeLine ("stx $F7");
+                AddCodeLine ("stx $F8");
                 UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $EE");
@@ -3558,7 +3558,7 @@ void g_addstatic (unsigned flags, uintptr_t label, long offs)
                 AddCodeLine ("adc $F6");
                 AddCodeLine ("sta $EE");
                 AddCodeLine ("lda $F0");
-                AddCodeLine ("adc $F7");
+                AddCodeLine ("adc $F8");
                 AddCodeLine ("tax");
                 AddCodeLine ("lda $EE");
                 break;
@@ -3648,7 +3648,7 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
 
     if (Target == TGT_UCGS) {
         /* Read-modify-write of the static through the cell. The operand
-        ** lands in $F6 (char) or $F6/$F7 (int/long) first; the helpers do
+        ** lands in $F6 (char) or $F6/$F8 (int/long) first; the helpers do
         ** the rest. The result is the new value of the object.
         */
         switch (flags & CF_TYPEMASK) {
@@ -3668,10 +3668,10 @@ void g_addeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("lda #$%04X", (unsigned short) val);
                     AddCodeLine ("sta $F6");
                     AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
-                    AddCodeLine ("sta $F7");
+                    AddCodeLine ("sta $F8");
                 } else {
                     AddCodeLine ("sta $F6");
-                    AddCodeLine ("stx $F7");
+                    AddCodeLine ("stx $F8");
                 }
                 UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_LongRMW (1);
@@ -3892,7 +3892,7 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
                     g_getimmed (flags | CF_CONST, val, 0);
                 }
                 AddCodeLine ("sta $F6");
-                AddCodeLine ("stx $F7");
+                AddCodeLine ("stx $F8");
                 UCGS_Stage (Offs);
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $EE");
@@ -3904,7 +3904,7 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
                 AddCodeLine ("adc $F6");
                 AddCodeLine ("sta $EE");
                 AddCodeLine ("lda $F0");
-                AddCodeLine ("adc $F7");
+                AddCodeLine ("adc $F8");
                 AddCodeLine ("tax");
                 AddCodeLine ("lda $EE");
                 UCGS_StA (Offs);
@@ -4070,7 +4070,7 @@ void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
                 AddCodeLine ("lda #$%04X", (unsigned short) val);
                 AddCodeLine ("sta $F6");
                 AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
-                AddCodeLine ("sta $F7");
+                AddCodeLine ("sta $F8");
                 UCGS_LongRMW (1);
                 break;
 
@@ -4210,7 +4210,7 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
 
     if (Target == TGT_UCGS) {
         /* Read-modify-write of the static through the cell. The operand
-        ** lands in $F6 (char) or $F6/$F7 (int/long) first; the helpers do
+        ** lands in $F6 (char) or $F6/$F8 (int/long) first; the helpers do
         ** the rest. The result is the new value of the object.
         */
         switch (flags & CF_TYPEMASK) {
@@ -4230,10 +4230,10 @@ void g_subeqstatic (unsigned flags, uintptr_t label, long offs,
                     AddCodeLine ("lda #$%04X", (unsigned short) val);
                     AddCodeLine ("sta $F6");
                     AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
-                    AddCodeLine ("sta $F7");
+                    AddCodeLine ("sta $F8");
                 } else {
                     AddCodeLine ("sta $F6");
-                    AddCodeLine ("stx $F7");
+                    AddCodeLine ("stx $F8");
                 }
                 UCGS_StaticCell (lbuf, UCGS_AdrBank (flags, label, offs));
                 UCGS_LongRMW (0);
@@ -4451,7 +4451,7 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
                     g_getimmed (flags | CF_CONST, val, 0);
                 }
                 AddCodeLine ("sta $F6");
-                AddCodeLine ("stx $F7");
+                AddCodeLine ("stx $F8");
                 UCGS_Stage (Offs);
                 AddCodeLine ("jsr __ldcell");
                 AddCodeLine ("sta $EE");
@@ -4463,7 +4463,7 @@ void g_subeqlocal (unsigned flags, int Offs, unsigned long val)
                 AddCodeLine ("sbc $F6");
                 AddCodeLine ("sta $EE");
                 AddCodeLine ("lda $F0");
-                AddCodeLine ("sbc $F7");
+                AddCodeLine ("sbc $F8");
                 AddCodeLine ("tax");
                 AddCodeLine ("lda $EE");
                 UCGS_StA (Offs);
@@ -4635,7 +4635,7 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
                 AddCodeLine ("lda #$%04X", (unsigned short) val);
                 AddCodeLine ("sta $F6");
                 AddCodeLine ("lda #$%04X", (unsigned short) (val >> 16));
-                AddCodeLine ("sta $F7");
+                AddCodeLine ("sta $F8");
                 UCGS_LongRMW (0);
                 break;
 
@@ -5725,7 +5725,7 @@ void g_add (unsigned flags, unsigned long val)
                     AddCodeLine ("lda $EE");
                 } else {
                     AddCodeLine ("sta $F6");
-                    AddCodeLine ("stx $F7");
+                    AddCodeLine ("stx $F8");
                     UCGS_Stage (0);
                     AddCodeLine ("jsr __ldcell");
                     AddCodeLine ("sta $EE");
@@ -5736,7 +5736,7 @@ void g_add (unsigned flags, unsigned long val)
                     AddCodeLine ("clc");
                     AddCodeLine ("adc $EE");
                     AddCodeLine ("sta $EE");
-                    AddCodeLine ("lda $F7");
+                    AddCodeLine ("lda $F8");
                     AddCodeLine ("adc $F0");
                     AddCodeLine ("tax");
                     AddCodeLine ("lda $EE");
@@ -5866,7 +5866,7 @@ void g_sub (unsigned flags, unsigned long val)
                 } else {
                     /* [SSP] - primary */
                     AddCodeLine ("sta $F6");
-                    AddCodeLine ("stx $F7");
+                    AddCodeLine ("stx $F8");
                     UCGS_Stage (0);
                     AddCodeLine ("jsr __ldcell");
                     AddCodeLine ("sta $EE");
@@ -5878,7 +5878,7 @@ void g_sub (unsigned flags, unsigned long val)
                     AddCodeLine ("sbc $F6");
                     AddCodeLine ("sta $EE");
                     AddCodeLine ("lda $F0");
-                    AddCodeLine ("sbc $F7");
+                    AddCodeLine ("sbc $F8");
                     AddCodeLine ("tax");
                     AddCodeLine ("lda $EE");
                     UCGS_AddSSP (4);
