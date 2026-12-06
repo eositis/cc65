@@ -35,6 +35,7 @@
 #include "standard.h"
 #include "stdfunc.h"
 #include "symtab.h"
+#include "target.h"
 #include "typecmp.h"
 #include "typeconv.h"
 #include "expr.h"
@@ -1608,8 +1609,15 @@ static void PostInc (ExprDesc* Expr)
     /* Get the data type */
     Flags = TypeOf (Expr->Type);
 
-    /* Emit smaller code if a char variable is at a constant location */
-    if ((Flags & CF_CHAR) == CF_CHAR && ED_IsLocConst(Expr)) {
+    /* Emit smaller code if a char variable is at a constant location.
+    ** Beware: the raw byte inc/dec carries its symbol as a 16 bit
+    ** absolute operand fetched with DBR = 0. On ucgs the data segments
+    ** live in bank $02, so the operand would be truncated and the
+    ** increment would land in bank $00 instead of the variable. That
+    ** target takes the generic load/inc/store path below instead.
+    */
+    if ((Flags & CF_CHAR) == CF_CHAR && ED_IsLocConst(Expr) &&
+        Target != TGT_UCGS) {
 
         LoadExpr (CF_NONE, Expr);
         AddCodeLine ("inc %s", ED_GetLabelName(Expr, 0));
@@ -1664,8 +1672,15 @@ static void PostDec (ExprDesc* Expr)
     /* Get the data type */
     Flags = TypeOf (Expr->Type);
 
-    /* Emit smaller code if a char variable is at a constant location */
-    if ((Flags & CF_CHAR) == CF_CHAR && ED_IsLocConst(Expr)) {
+    /* Emit smaller code if a char variable is at a constant location.
+    ** Beware: the raw byte inc/dec carries its symbol as a 16 bit
+    ** absolute operand fetched with DBR = 0. On ucgs the data segments
+    ** live in bank $02, so the operand would be truncated and the
+    ** increment would land in bank $00 instead of the variable. That
+    ** target takes the generic load/inc/store path below instead.
+    */
+    if ((Flags & CF_CHAR) == CF_CHAR && ED_IsLocConst(Expr) &&
+        Target != TGT_UCGS) {
 
         LoadExpr (CF_NONE, Expr);
         AddCodeLine ("dec %s", ED_GetLabelName(Expr, 0));
