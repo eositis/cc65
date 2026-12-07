@@ -9502,7 +9502,23 @@ void g_switch (Collection* Nodes, unsigned DefaultLabel, unsigned Depth)
 /* Generate code for a switch statement */
 {
     if (CPU == CPU_65816) {
-        Internal("g_switch not implemented for 65816");
+        unsigned I;
+
+        /* Char selectors are one byte and arrive in A, zero- or
+        ** sign-extended to 16 bits.  cmp keeps A, so each case can
+        ** reuse it.  Wider selectors are still a byte tree keyed on
+        ** the 6502 A/X split, which this target does not use.
+        */
+        if (Depth != 1) {
+            Internal ("g_switch depth %u not implemented for 65816", Depth);
+        }
+        for (I = 0; I < CollCount (Nodes); ++I) {
+            CaseNode* N = CollAtUnchecked (Nodes, I);
+            AddCodeLine ("cmp #$00%02X", CN_GetValue (N));
+            g_falsejump (0, CN_GetLabel (N));
+        }
+        g_jump (DefaultLabel);
+        return;
     }
 
     unsigned NextLabel = 0;
