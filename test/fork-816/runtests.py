@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import abi_audit
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CA65 = ROOT / "bin" / "ca65"
@@ -141,6 +143,12 @@ def main() -> int:
     check_negative("neg2")
     check_callind()
     check_shapes()
+    audit_rc = abi_audit.main([])          # static ABI audits, plan item 1.1
+    if audit_rc == 2:
+        print("abi_audit: missing tools", file=sys.stderr)
+        return 2
+    if audit_rc != 0:
+        fail("abi_audit reported findings (FINDING lines above)")
     if fails:
         print(f"fork-816: {len(fails)} failure(s)")
         return 1
