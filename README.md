@@ -67,8 +67,12 @@ harness in that repository are the machine oracle for everything here.
   `.setcpu "65816"`, `.A16`, `.I16`), `int` 16 bits, near pointers 16 bits,
   code/data/stack in bank `$00`, DP `0`, DBR `0`, hardware stack
   `$1000-$1FFF` with `S = $1FFF`. The checked-in `libsrc/apple2gs/crt0.s`
-  still sets `S = $01FF`; `test/perf/crt0_65816.s` is the startup that
-  matches this stack. Link with `cfg/apple2gs.cfg`: one raw
+  owns startup: `S = $1FFF`, a byte BSS clear over `__BSS_RUN__` /
+  `__BSS_SIZE__`, and `jsr _speed_fast` (`libsrc/apple2gs/speed.s` sets
+  CYAREG bit 7 and the `$03E4` shadow the harnesses read; `_speed_slow`
+  is the mirror entry). No program supplies a private crt0 — the old
+  `test/perf/crt0_65816.s` is gone and `ld65` pulls `crt0.o` from the
+  library through the `__STARTUP__` reference. Link with `cfg/apple2gs.cfg`: one raw
   binary entered at `$2000`, crt0 in `STARTUP`. `float`, `long long` and
   variadic calls are clean compile errors, never compiler asserts.
 - `ucgs` — stage B (added later): 32-bit `int`/`long`/pointers, software
@@ -85,7 +89,7 @@ of scope and `libsrc/atari/w2cas.s` fails in this tree). Use:
 
 ```
 make -f Makefile.ucgs tools    # bin/{ca65,cc65,ld65,ar65,co65,da65}
-make -f Makefile.ucgs lib      # lib/apple2gs.lib
+make -f Makefile.ucgs lib      # lib/{apple2gs,ucgs}.lib
 ```
 
 ## Tests
