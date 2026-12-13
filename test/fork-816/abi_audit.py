@@ -576,7 +576,7 @@ def shape_names():
 STAGEB_CORPUS = "uC-GS tests/cc65"
 
 
-def emit_matrix():
+def emit_matrix(write=True):
     """COVERAGE.md (item 1.2) from live codegen.c + corpus data."""
     cg_text = (ROOT / "src" / "cc65" / "codegen.c").read_text()
     funcs = scan_branch_functions(cg_text)
@@ -591,25 +591,42 @@ def emit_matrix():
     a("")
     a(f"Live scan of `src/cc65/codegen.c`: **{n65816}** functions carry a "
       f"`CPU == CPU_65816` branch and **{nucgs}** carry a `Target == TGT_UCGS` "
-      "branch. `docs/cc65-iigs.md:53-82` quotes 76/54 written against the "
-      "pre-1.1 tree; where the counts differ, the doc was written before the "
-      "latest emitter edits and 3.1/3.2 re-quote it.")
+      f"branch. `docs/cc65-iigs.md:53-82` quotes 76/54: the live scan agrees "
+      "today; if a future rescan drifts, that is the signal for 3.1/3.2 to "
+      "re-quote the doc.")
     a("")
     a("## Emitters (`cc65-iigs.md:53-82`)")
     a("")
-    a("Rows are every emitter containing a fork branch. `shape` names a "
-      "fork-local snippet compiled by this audit (arm is exercised at both "
-      "-O0 and -O); `runtime` names the uC-GS stage-B corpus file that boots "
-      "the shape on the emulator (`make stageb`). A row without a snippet is "
-      "an honest gap: the arm is unlocked until the named item lands.")
+    a("Rows are every function containing a fork branch (duplicate helper "
+      "names carry an `xN` count). `shape` names a fork-local snippet "
+      "compiled by this audit (arm is exercised at both -O0 and -O); "
+      "`runtime` names the uC-GS stage-B corpus file that boots the shape "
+      "on the emulator (`make stageb`), `(frozen)` marking a snippet in "
+      "the harness EXPECTED divergence table. `helper` means an internal "
+      "routine armed on every ordinary program through its callers. A row "
+      "saying gap is an honest gap: the arm is unlocked until the named "
+      "item lands.")
     a("")
     a("| emitter | 65816 arm | ucgs arm | shape snippet | runtime snippet |")
     a("|---|---|---|---|---|")
+    merged, order = {}, []
     for f in funcs:
-        shape = SHAPE_COVERS.get(f["name"], "gap")
-        runtime = RUNTIME_COVERS.get(f["name"], "gap")
-        a(f"| `{f['name']}` | {'yes' if f['a65816'] else '-'} | "
-          f"{'yes' if f['ucgs'] else '-'} | {shape} | {runtime} |")
+        if f["name"] not in merged:
+            merged[f["name"]] = {"a65816": False, "ucgs": False, "n": 0}
+            order.append(f["name"])
+        merged[f["name"]]["a65816"] |= f["a65816"]
+        merged[f["name"]]["ucgs"] |= f["ucgs"]
+        merged[f["name"]]["n"] += 1
+    for name in order:
+        m = merged[name]
+        if name in INTERNAL_HELPERS:
+            shape = runtime = "helper"
+        else:
+            shape = SHAPE_COVERS.get(name, "gap")
+            runtime = RUNTIME_COVERS.get(name, "gap")
+        dup = "" if m["n"] == 1 else f" (x{m['n']})"
+        a(f"| `{name}`{dup} | {'yes' if m['a65816'] else '-'} | "
+          f"{'yes' if m['ucgs'] else '-'} | {shape} | {runtime} |")
     a("")
     a("## Library surface (`cc65-iigs.md:42-47`)")
     a("")
@@ -623,7 +640,7 @@ def emit_matrix():
             rc2, out2 = run([BIN / "od65", "--dump-exports", tmp / module])
             names = re.findall(r'Name:\s+"([^"]+)"', out2) if rc2 == 0 else []
             a(f"| `{t}/{module}` | {', '.join(f'`{n}`' for n in names) or '-'} | "
-              "shape corpus (audit 1)")
+              "shape corpus (audit 1) |")
     a("")
     a("Item 2.6 adds `cputc/cputs/gotoxy/clrscr/memcpy/memset/strlen/strcmp` "
       "and the `include/` headers; until then neither archive exports them "
@@ -645,16 +662,31 @@ def emit_matrix():
     a("")
     a("| contract | enforcement |")
     a("|---|---|")
-    a("| S = $01FF at entry, SSP seeded $031000 by crt0 | frozen Stage B startup; audit 2 treats `UCGS_SSP` as read-only to generated code |")
-    a("| SSP cell $E4..$E6, pointer cell $E0..$E2, temp $E8, cells $EA/$EC, spill $EE | asminc/ucgs.inc + audit 2 membership and write rules |")
+    a("| S = $01FF at entry, SSP seeded $031000 by crt0 | frozen Stage B startup; audit 2 allows generated writes to `UCGS_SSP` only as the UCGS_AddSSP read-modify-write chain (lda + clc/sec + adc + sta), any blind write fails |")
+    a("| SSP cell $E4..$E6, pointer cell $E0..$E2, temp $E8, cells $EA/$EC, spill $EE, tail $F0/$F6/$F8, gaps $E3/$E7/$F1..$F5 | asminc/ucgs.inc + audit 2 membership, rmw and even rules |")
     a("| 16-bit scratch halves on even addresses | audit 2 `even=yes` rule |")
     a("| runtime $C0..$DF vs compiler $E0..$EF disjoint, per target | asminc tables, audit 2 window rule |")
     a("| cross-target slot divergences documented | ledger in asminc/ucgs.inc (`;DIVERGENT:`), audit 2 both directions |")
     a("| generated code never uses the hardware stack | no `,s` operands in `-t ucgs` output (audit 2 scans all corpus asm; `enc/pos1.s` locks the widths where they do exist) |")
     a("| mailbox cells $03E0/$03F0/$03F2 + speed shadow $03E4 | `A2GS_MB_*` equates in asminc/apple2gs.inc; libsrc conversion lands with 2.6 |")
     a("")
-    (HERE / "COVERAGE.md").write_text("\n".join(lines) + "\n")
-    print(f"matrix: {HERE / 'COVERAGE.md'} ({n65816} + {nucgs} branch emitters)")
+    text = "\n".join(lines) + "\n"
+    if write:
+        (HERE / "COVERAGE.md").write_text(text)
+        print(f"matrix: {HERE / 'COVERAGE.md'} ({n65816} + {nucgs} branch emitters)")
+    return text
+
+
+def check_matrix_fresh():
+    """COVERAGE.md is generated; the gate keeps the committed copy in sync
+    with codegen.c and the corpus (item 1.2)."""
+    print("[+] COVERAGE.md freshness")
+    target = HERE / "COVERAGE.md"
+    if not target.exists():
+        fail("COVERAGE.md missing: run abi_audit.py --emit-matrix (item 1.2)")
+        return
+    if target.read_text() != emit_matrix(write=False):
+        fail("COVERAGE.md is stale: re-run abi_audit.py --emit-matrix and commit")
 
 
 SHAPE_COVERS = {
@@ -702,23 +734,73 @@ SHAPE_COVERS = {
     "g_putaccumulator": "locks.c",
 }
 
-# stage-B runtime evidence by emitter -> uC-GS/tests/cc65 snippet
+# stage-B runtime evidence by emitter -> uC-GS/tests/cc65 snippet.
+# Names come from grepping the shipped corpus for the operator or shape
+# the arm emits; "(frozen)" marks snippets whose ucgs result differs from
+# apple2gs by the 32-bit-int or signed-char ABI, recorded in
+# uC-GS/harness/ucgs_corpus_gate.py EXPECTED.
 RUNTIME_COVERS = {
-    "g_div": "div.c",
-    "g_mod": "div.c",
-    "g_mul": "mul.c",
-    "g_or": "arith.c (frozen divergence)",
-    "g_and": "arith.c (frozen divergence)",
-    "g_xor": "arith.c (frozen divergence)",
-    "g_shallow": "cmp.c",
-    "g_call": "callf.c, callb.c",
-    "g_push": "stackargs, peq.c (frozen divergence)",
-    "g_switch": "gap (2.2 full precision)",
-    "g_tst": "cmp.c, peq.c",
-    "g_getlocal": "locals.c",
-    "g_putlocal": "locals.c",
+    "g_add": "arith.c, rt.c",
+    "g_sub": "arith.c, rt.c",
+    "g_mul": "mul.c (frozen), arith.c",
+    "g_div": "div.c, u2.c",
+    "g_mod": "div.c, u2.c",
+    "g_and": "b5.c, bs.c, bs2.c, bs3.c",
+    "g_or": "bs.c, bs2.c, bs3.c",
+    "g_xor": "bs.c, bs2.c, bs3.c",
+    "g_asl": "shft.c (frozen), bs.c, bs3.c",
+    "g_asr": "shft.c (frozen), bs.c, bs3.c",
+    "g_cmp": "cmp.c (frozen), g4.c (frozen)",
+    "g_eq": "cmp.c (frozen), g4.c (frozen)",
+    "g_ne": "cmp.c (frozen), g4.c (frozen)",
+    "g_lt": "cmp.c (frozen), g4.c (frozen)",
+    "g_le": "cmp.c (frozen), g4.c (frozen)",
+    "g_gt": "cmp.c (frozen), g4.c (frozen)",
+    "g_ge": "cmp.c (frozen), g4.c (frozen)",
+    "g_tst": "bools.c, longif.c",
+    "g_boolean": "bools.c",
+    "g_bneg": "bools.c",
+    "g_testtrue": "bools.c",
+    "g_testfalse": "bools.c",
+    "g_test": "bools.c, longif.c",
+    "g_call": "ptr.c, rec.c, stkwrap.c",
+    "g_callind": "ptr.c, fp1.c",
+    "g_push": "ptr.c, stkwrap.c",
+    "g_drop": "ptr.c, stkwrap.c",
+    "g_lateadjustSP": "ptr.c, stkwrap.c",
+    "g_enter": "rt.c, rt2.c, stkwrap.c",
+    "g_leave": "rt.c, rt2.c, stkwrap.c",
+    "g_return": "rt.c, rt2.c",
+    "g_save": "rt2.c (the g_save window is its whole subject)",
+    "g_restore": "rt2.c",
+    "g_getlocal": "space.c, peq.c (frozen)",
+    "g_putlocal": "space.c, peq.c (frozen)",
+    "g_addeqlocal": "peq.c (frozen)",
+    "g_subeqlocal": "peq.c (frozen)",
+    "g_addeqstatic": "peq.c (frozen)",
+    "g_subeqstatic": "peq.c (frozen)",
+    "g_addeqind": "peq.c (frozen), pc1.c (frozen)",
+    "g_subeqind": "peq.c (frozen)",
+    "g_getind": "adr.c, peq.c (frozen)",
+    "g_putind": "adr.c, peq.c (frozen)",
+    "g_leasp": "adr.c",
+    "g_scale": "peq.c (frozen)",
+    "g_getstatic": "rt.c, bsszero.c",
+    "g_putstatic": "rt.c",
+    "g_getimmed": "mc.c (frozen), space.c",
+    "g_regint": "ptr.c, rec.c (the ucgs register-arg ABI)",
+    "g_tosint": "g12.c, longif.c",
+    "g_toslong": "g12.c, longif.c",
+    "g_regchar": "mc.c (frozen)",
+    "g_switch": "gap (2.2 full precision; bc3.c lands with 1.3)",
     "g_bbs": "gap (1.3)",
     "g_bbc": "gap (1.3)",
+}
+
+INTERNAL_HELPERS = {
+    "GetLabelName", "MakeByteOffs", "sizeofarg", "object", "attribute",
+    "oper", "values", "g_postlabel", "g_shallow", "g_getaccumulator",
+    "g_putaccumulator",
 }
 
 
@@ -822,6 +904,8 @@ def main(argv=()):
         check_dp_map()
         check_locks()
         check_docs()
+        if "--emit-matrix" not in argv:
+            check_matrix_fresh()
     finally:
         if "--emit-matrix" in argv:
             emit_matrix()
