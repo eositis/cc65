@@ -85,7 +85,7 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `g_initregister` | yes | - | gap | gap |
 | `g_initauto` | yes | - | gap | gap |
 | `g_initstatic` | yes | - | gap | gap |
-| `g_switch` | yes | - | locks.c | gap (2.2 full precision; bc3.c lands with 1.3) |
+| `g_switch` | yes | - | locks.c | gap (1.3 sw2.c, sw2l.c, sw2c.c) |
 
 ## Library surface (`cc65-iigs.md:42-47`)
 
@@ -126,6 +126,8 @@ Item 2.6 adds `cputc/cputs/gotoxy/clrscr/memcpy/memset/strlen/strcmp` and the `i
 | g_push/g_drop: two int args, single jsr _g_pair | locked |
 | g_sub CF_INT: 16-bit sbc, unmasked result | locked |
 | g_switch cascade: cmp #$00xx then bne/jmp | locked |
+| g_switch depth 2: whole-int cmp cascade, negatives sign-extended, A only | locked |
+| g_switch depth 4: cpx high half then cmp low half per case | locked |
 | getind sets Y before (,s),y | locked |
 | no CPU_65816 == CPU_65816 tautology in codegen.c | locked |
 | ucgs preamble .A16/.I16 | locked |

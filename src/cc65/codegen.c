@@ -9498,6 +9498,49 @@ void g_initstatic (unsigned InitLabel, unsigned VarLabel, unsigned Size)
 
 
 
+static void EmitFlatCases65816 (Collection* Nodes, unsigned Depth,
+                                unsigned Sel, unsigned long Prefix)
+/* Recurse through the byte-keyed case tree accumulating the full case
+** value, then compare each whole value against the primary registers.
+** The bytes come from the tree itself, so a negative case value carries
+** its 0xFF extension bytes already.  Sel is the selector's tree depth
+** at the top: 2 compares only A (the whole int), 3 and 4 compare X for
+** the high half first, then A, so each case still preserves both
+** registers for the next one.
+*/
+{
+    unsigned I;
+
+    for (I = 0; I < CollCount (Nodes); ++I) {
+        CaseNode* N = CollAtUnchecked (Nodes, I);
+        unsigned long Val = Prefix |
+                            ((unsigned long) CN_GetValue (N) << ((Depth - 1) * 8));
+        if (Depth > 1) {
+            EmitFlatCases65816 (N->Nodes, Depth - 1, Sel, Val);
+        } else if (CN_GetLabel (N) != 0) {
+            if (Sel == 2) {
+                AddCodeLine ("cmp #$%04X", (unsigned) (Val & 0xFFFFUL));
+                g_falsejump (0, CN_GetLabel (N));
+            } else {
+                /* ca65 has no 16-bit relative conditional branch and no
+                ** Jcc form, so the two-stage match is a pair of bne
+                ** hops over a jmp, landing on the skip label; cpx and
+                ** cmp leave their registers for the next case.
+                */
+                unsigned L = GetLocalLabel ();
+                AddCodeLine ("cpx #$%04X", (unsigned) ((Val >> 16) & 0xFFFFUL));
+                AddCodeLine ("bne %s", LocalLabelName (L));
+                AddCodeLine ("cmp #$%04X", (unsigned) (Val & 0xFFFFUL));
+                AddCodeLine ("bne %s", LocalLabelName (L));
+                AddCodeLine ("jmp %s", LocalLabelName (CN_GetLabel (N)));
+                g_defcodelabel (L);
+            }
+        }
+    }
+}
+
+
+
 void g_switch (Collection* Nodes, unsigned DefaultLabel, unsigned Depth)
 /* Generate code for a switch statement */
 {
@@ -9506,17 +9549,28 @@ void g_switch (Collection* Nodes, unsigned DefaultLabel, unsigned Depth)
 
         /* Char selectors are one byte and arrive in A, zero- or
         ** sign-extended to 16 bits.  cmp keeps A, so each case can
-        ** reuse it.  Wider selectors are still a byte tree keyed on
-        ** the 6502 A/X split, which this target does not use.
+        ** reuse it.  This is the shape the recorded switch kernel was
+        ** measured on, so it stays exactly as it was.
         */
-        if (Depth != 1) {
-            Internal ("g_switch depth %u not implemented for 65816", Depth);
+        if (Depth == 1) {
+            for (I = 0; I < CollCount (Nodes); ++I) {
+                CaseNode* N = CollAtUnchecked (Nodes, I);
+                AddCodeLine ("cmp #$00%02X", CN_GetValue (N));
+                g_falsejump (0, CN_GetLabel (N));
+            }
+            g_jump (DefaultLabel);
+            return;
         }
-        for (I = 0; I < CollCount (Nodes); ++I) {
-            CaseNode* N = CollAtUnchecked (Nodes, I);
-            AddCodeLine ("cmp #$00%02X", CN_GetValue (N));
-            g_falsejump (0, CN_GetLabel (N));
+
+        /* Wider selectors are a byte tree keyed on the 6502 A/X byte
+        ** split this target does not use: the value sits in the A:X
+        ** pair as 16-bit halves.  Flatten the tree back to whole case
+        ** values and compare them one 16-bit register stage at a time.
+        */
+        if (Depth > 4) {
+            Internal ("Invalid depth in g_switch: %u", Depth);
         }
+        EmitFlatCases65816 (Nodes, Depth, Depth, 0);
         g_jump (DefaultLabel);
         return;
     }

@@ -476,6 +476,17 @@ def check_locks():
     lock("g_switch cascade: cmp #$00xx then bne/jmp",
          any(re.match(r"cmp #\$00[0-9A-Fa-f]{2}", l) for l in sw)
          and any(re.match(r"bne\b", l) for l in sw) and any(re.match(r"jmp\b", l) for l in sw))
+    si = body("_f_swint")
+    lock("g_switch depth 2: whole-int cmp cascade, negatives sign-extended, A only",
+         any(re.match(r"cmp #\$FFFD", l) for l in si)
+         and any(re.match(r"cmp #\$1234", l) for l in si)
+         and not any(re.match(r"cpx\b", l) for l in si))
+    sl = body("_f_swlong")
+    lock("g_switch depth 4: cpx high half then cmp low half per case",
+         any(re.match(r"cpx #\$FFFE", l) for l in sl)
+         and any(re.match(r"cmp #\$EE90", l) for l in sl)
+         and any(re.match(r"cpx #\$0001", l) for l in sl)
+         and any(re.match(r"cmp #\$1170", l) for l in sl))
     p2 = body("_f_push2")
     lock("g_push/g_drop: two int args, single jsr _g_pair",
          len([l for l in p2 if l.startswith("jsr")]) == 1
@@ -792,7 +803,7 @@ RUNTIME_COVERS = {
     "g_tosint": "g12.c, longif.c",
     "g_toslong": "g12.c, longif.c",
     "g_regchar": "mc.c (frozen)",
-    "g_switch": "gap (2.2 full precision; bc3.c lands with 1.3)",
+    "g_switch": "gap (1.3 sw2.c, sw2l.c, sw2c.c)",
     "g_bbs": "gap (1.3)",
     "g_bbc": "gap (1.3)",
 }

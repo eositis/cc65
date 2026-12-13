@@ -46,6 +46,18 @@ void f_switch (char c) { switch (c) { case 'a': i_sink = 1; break;
                                       case 'b': i_sink = 2; break;
                                       default:  i_sink = 0; } }
 
+/* g_switch depth 2: int selector compares whole in A, negative cases
+   arrive sign-extended into the 16-bit pattern */
+void f_swint (int c)   { switch (c) { case -3: i_sink = 3; break;
+                                      case 0x1234: i_sink = 4; break;
+                                      default: i_sink = 0; } }
+
+/* g_switch depth 4: long selector compares the X half first, then A;
+   cpx keeps X, so a failed case must not have consumed it */
+void f_swlong (long c) { switch (c) { case -70000L: i_sink = 5; break;
+                                      case 70000L:  i_sink = 6; break;
+                                      default:      i_sink = 0; } }
+
 /* g_push/g_drop: two int arguments pass on S and both arrive */
 int  g_pair (int a, int b) { return a + b; }
 void f_push2 (void)        { i_sink = g_pair (vi, vi); }
