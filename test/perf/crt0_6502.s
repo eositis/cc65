@@ -61,12 +61,3 @@ Failed:
 
 Forever:
         jmp     Forever
-
-        .segment        "CODE"
-
-        .export         _mark
-
-; void mark(unsigned char id);  id arrives in A (cc65 fastcall).
-_mark:
-        sta     $03E0
-        rts

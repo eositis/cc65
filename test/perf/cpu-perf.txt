@@ -1,24 +1,32 @@
 GSSquared ROM 01, CYAREG fast speed (2.8 MHz).
 Guest microseconds are emulator cycles / 2.8.
 Ratio is 6502 cycles divided by 65816 cycles.
-Empty-interval overhead: 6502 18 cycles, 65816 25 cycles.
-Image file: 6502 20480 bytes, 65816 24576 bytes (linked code+data 4646 and 4046).
+Empty-interval overhead: 6502 74 cycles, 65816 42 cycles.
+Image file: 6502 20480 bytes, 65816 24576 bytes (linked code+data 4662 and 4075).
 Speed byte at $03E4: 6502 $84, 65816 $84.
 
 kernel         cyc_6502    us_6502    cyc_65816   us_65816    ratio  checksum
-add16            432019   154292.5       121236    43298.6     3.56  $0000EE80 ok
-logic16          444823   158865.4       141359    50485.4     3.15  $00007A42 ok
-mul16            532499   190178.2       388925   138901.8     1.37  $000002D0 ok
-div16            329301   117607.5       341925   122116.1     0.96  $0000F394 ok
-index            411539   146978.2       157076    56098.6     2.62  $0000EE80 ok
-call             685459   244806.8       203156    72555.7     3.37  $00001400 ok
-branch           420421   150150.4       122485    43744.6     3.43  $000099E0 ok
-mem              407341   145478.9       150292    53675.7     2.71  $00006CA8 ok
-switch           403460   144092.9       214805    76716.1     1.88  $0000C738 ok
-add32            570688   203817.1       210364    75130.0     2.71  $5AD52D26 ok
-mul32            505361   180486.1       318049   113588.9     1.59  $CE671179 ok
-div32            293303   104751.1       250468    89452.9     1.17  $0236DCA2 ok
-fixmul           626024   223580.0       378270   135096.4     1.65  $00008000 ok
-poly32           698631   249511.1       416824   148865.7     1.68  $000BBA70 ok
-TOTAL           6760869  2414596.1      3415234  1219726.4     1.98
+add16            432018   154292.1       121236    43298.6     3.56  $0000EE80 ok
+logic16          443542   158407.9       141359    50485.4     3.14  $00007A42 ok
+mul16            527218   188292.1       388925   138901.8     1.36  $000002D0 ok
+div16            329300   117607.1       341925   122116.1     0.96  $0000F394 ok
+index            411538   146977.9       157076    56098.6     2.62  $0000EE80 ok
+call             684178   244349.3       203156    72555.7     3.37  $00001400 ok
+branch           419940   149978.6       122485    43744.6     3.43  $000099E0 ok
+mem              407340   145478.6       150292    53675.7     2.71  $00006CA8 ok
+switch           403459   144092.5       214805    76716.1     1.88  $0000C738 ok
+add32            570687   203816.8       210364    75130.0     2.71  $5AD52D26 ok
+mul32            504976   180348.6       318049   113588.9     1.59  $CE671179 ok
+div32            293206   104716.4       250468    89452.9     1.17  $0236DCA2 ok
+fixmul           625511   223396.8       378270   135096.4     1.65  $00008000 ok
+poly32           697958   249270.7       416824   148865.7     1.67  $000BBA70 ok
+TOTAL           6750871  2411025.4      3415234  1219726.4     1.98
 PASS checksums match and both images ran at 2.8 MHz
+
+Re-recorded 2026-12-09 after remediation 2.1: the apple2gs library crt0 now
+sets S = $1FFF, clears BSS, and takes the speed byte from speed.s, and mark()
+moved from private crt0 stubs into leaf.c as shared C.  The 65816 kernel
+cycles are identical to the 2026-12-06 record (3,415,234 total, ratio 1.98,
+1.22 s of guest time); the 6502 total shifts to 6,750,871 because the shared
+C marker costs more than the old hand-written stubs.  Checksums match and
+both images ran at 2.8 MHz.

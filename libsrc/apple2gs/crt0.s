@@ -3,12 +3,22 @@
 ;
 ; Brings the machine up in native mode exactly like the Merlin phase 1
 ; programs do (see uC-GS/src/asm/hello.s): 16 bit registers, direct page
-; $0000, data bank $00, hardware stack in page $01 with S = $01FF, and
-; 2.8 MHz. The speed bit is read and written at $E0C036 because a
+; $0000, data bank $00, the hardware stack on the whole $1000-$1FFF
+; window with S = $1FFF, and 2.8 MHz through the shared speed helper
+; (speed.s), which also records the speed byte at $03E4 for the
+; harnesses.  The speed bit is read and written at $E0C036 because a
 ; previous program may have shadowed the bank 0 soft switches through
 ; $C035 bit 6, and $E0/$E1 always see the Mega II registers directly.
 ;
-; After main returns, store $A5 at the DONE mailbox $03F0 and spin.
+; The 4 KB stack keeps C frames inside $1000-$1FFF: a deep call chain
+; can never walk down into page $00, where the runtime library keeps
+; its scratch (mul16, div16, ...).  The one page stack this replaces
+; ($01FF) let exactly that happen — remediation finding 2.1.
+;
+; The BSS image is cleared a byte at a time before main runs, so a
+; program re-run in place over a dirty image never inherits stale
+; data.  After main returns, store $A5 at the DONE mailbox $03F0 and
+; spin; a nonzero return is parked at $03F2 and $EE marks the mailbox.
 ;
 
         .setcpu "65816"
@@ -19,6 +29,8 @@
         .export         __STARTUP__ : absolute = 1      ; Mark as entry
 
         .import         _main
+        .import         _speed_fast
+        .import         __BSS_RUN__, __BSS_SIZE__
 
 
 ; ------------------------------------------------------------------
@@ -35,7 +47,9 @@
 ; Nothing else in the target may use $C0..$EF in stage A: C objects
 ; live in DATA/BSS above $2000 and the linker configuration defines no
 ; zeropage segment, so these bytes belong to the compiler and to the
-; runtime routines alone, each in its own half.
+; runtime routines alone, each in its own half.  With S = $1FFF the
+; hardware stack never reaches page $00, so a C frame can never share
+; a byte with this map.
 ; ------------------------------------------------------------------
 
 
@@ -50,30 +64,38 @@ Start:
 
         rep     #$30            ; 16 bit A and X
 
-        lda     #$01FF
-        tcs                     ; S = $01FF, stack page $01
+        lda     #$1FFF
+        tcs                     ; S = $1FFF: the hardware stack owns the
+                                ; whole $1000-$1FFF window, so C frames
+                                ; grow away from the $00xx scratch
 
         lda     #$0000
         tcd                     ; Direct page = $0000
         xba                     ; Data bank = $00 (stack neutral: pha in
                                 ; A16 pushes two bytes but plb pulls one)
 
-        ; 2.8 MHz: CYAREG ($C036) bit 7 set, through the $E0 shadow
-        ; view so a shadowed $C036 cannot hide the register. 8 bit
-        ; accesses because the soft switch takes one byte.
-        ;
-        ; .A8 tells ca65 to encode immediates for the temporary 8 bit
-        ; accumulator: without it the assembler emits a 16 bit operand
-        ; for ora #$80 under .A16, and the dangling high byte ($00)
-        ; executes as BRK.
+        jsr     _speed_fast     ; 2.8 MHz; the helper also stores the
+                                ; speed byte at $03E4 for the harnesses
 
-        sep     #$30
+        ; Clear BSS a byte at a time.  Index registers stay 16 bit so a
+        ; block larger than one page still clears.  SEP #$20 sets the M
+        ; flag only — X and Y keep their 16 bit width — which is the
+        ; same flag state _speed_fast leaves behind, so the two blocks
+        ; share one sep/rep pair around the whole sequence.
+        sep     #$20
         .a8
-        lda     $E0C036         ; 24 bit addressing, 8 bit load ($AF)
-        ora     #$80
-        sta     $E0C036         ; 24 bit addressing, 8 bit store ($8F)
+        ldy     #__BSS_SIZE__
+        beq     BssDone
+        ldx     #$0000
+        lda     #$00
+BssLoop:
+        sta     __BSS_RUN__,x
+        inx
+        dey
+        bne     BssLoop
+BssDone:
+        rep     #$20
         .a16
-        rep     #$30
 
         jsr     _main           ; int main (void); return value checked
 
