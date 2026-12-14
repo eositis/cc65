@@ -99,6 +99,11 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `apple2gs/mul32.o` | `__mul32` | shape corpus (audit 1) |
 | `apple2gs/tst32.o` | `__tst32` | shape corpus (audit 1) |
 | `apple2gs/speed.o` | `_speed_slow`, `_speed_fast` | shape corpus (audit 1) |
+| `apple2gs/console.o` | `_clrscr`, `_gotoxy`, `_cputs`, `_cputc` | shape corpus (audit 1) |
+| `apple2gs/memcpy.o` | `_memcpy` | shape corpus (audit 1) |
+| `apple2gs/memset.o` | `_memset` | shape corpus (audit 1) |
+| `apple2gs/strcmp.o` | `_strcmp` | shape corpus (audit 1) |
+| `apple2gs/strlen.o` | `_strlen` | shape corpus (audit 1) |
 | `ucgs/callind.o` | `__callind` | shape corpus (audit 1) |
 | `ucgs/crt0.o` | `__STARTUP__` | shape corpus (audit 1) |
 | `ucgs/div16.o` | `__umod16`, `__udiv16`, `__mod16`, `__div16` | shape corpus (audit 1) |
@@ -107,14 +112,22 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `ucgs/mul32.o` | `__mul32` | shape corpus (audit 1) |
 | `ucgs/tst32.o` | `__tst32` | shape corpus (audit 1) |
 | `ucgs/cell.o` | `__nota`, `__stcell`, `__ldcell` | shape corpus (audit 1) |
+| `ucgs/console.o` | `_clrscr`, `_gotoxy`, `_cputs`, `_cputc` | shape corpus (audit 1) |
+| `ucgs/memcpy.o` | `_memcpy` | shape corpus (audit 1) |
+| `ucgs/memset.o` | `_memset` | shape corpus (audit 1) |
+| `ucgs/speed.o` | `_speed_slow`, `_speed_fast` | shape corpus (audit 1) |
+| `ucgs/strcmp.o` | `_strcmp` | shape corpus (audit 1) |
+| `ucgs/strlen.o` | `_strlen` | shape corpus (audit 1) |
 
-Item 2.6 adds `cputc/cputs/gotoxy/clrscr/memcpy/memset/strlen/strcmp` and the `include/` headers; until then neither archive exports them and no shape needs them.
+Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/clrscr`, the string modules supply `memcpy/memset/strlen/strcmp`, speed.s supplies `speed_fast/speed_slow`, and `include/{apple2gs,ucgs}.h` plus the guarded generic `<conio.h>` declare them; `f_libsurface` in shape/locks.c dispatches all ten (audit 3 lock). `cprintf/cscanf` stay out: the 65816 front end rejects variadics (declare.c CPU_65816 guard), so `<conio.h>` hides them for these targets.
 
 ## Stage A acceptance (`cc65-iigs.md:86-95`)
 
 | lock | status |
 |---|---|
 | char local: byte slot pushed and read back zero-extended | locked |
+| f_libsurface dispatches all ten members (apple2gs) | locked |
+| f_libsurface dispatches all ten members (ucgs) | locked |
 | g_add CF_INT: 16-bit adc, unmasked result | locked |
 | g_and CF_INT: and sequence has no sec | locked |
 | g_call: exactly one jsr, no leftover staging helper | locked |
@@ -154,5 +167,5 @@ Acceptance note: the real `src/c/hello.c` string is `Hello from cc65-65816 on GS
 | runtime $C0..$DF vs compiler $E0..$EF disjoint, per target | asminc tables, audit 2 window rule |
 | cross-target slot divergences documented | ledger in asminc/ucgs.inc (`;DIVERGENT:`), audit 2 both directions |
 | generated code never uses the hardware stack | no `,s` operands in `-t ucgs` output (audit 2 scans all corpus asm; `enc/pos1.s` locks the widths where they do exist) |
-| mailbox cells $03E0/$03F0/$03F2 + speed shadow $03E4 | `A2GS_MB_*` equates in asminc/apple2gs.inc; libsrc conversion lands with 2.6 |
+| mailbox cells $03E0/$03F0/$03F2 + speed shadow $03E4 | `A2GS_MB_*`/`UCGS_MB_*` equates in the asminc tables; both speed.s files consume theirs (item 2.6) |
 

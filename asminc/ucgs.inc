@@ -18,7 +18,7 @@
 
 ;WINDOW: $C0-$F9
 
-;SLOT: name=UCGS_RUNTIME addr=$C0 size=32 owner=runtime gen=abi even=yes note=div/mul scratch passed between generated code and the helpers (ucgs helper ABI uses slots, not the stack): div16 dividend $C0, divisor $C4, remainder $C2, signs $D8/$DA, temp $DC; div32 $C0/$C2, $C4/$C6, $C8/$CA/$CC/$CE; mul32 $D0/$D2/$D4/$D6; all 16-bit halves live on even addresses (div16.s:19-21)
+;SLOT: name=UCGS_RUNTIME addr=$C0 size=32 owner=runtime gen=abi even=yes note=div/mul scratch passed between generated code and the helpers (ucgs helper ABI uses slots, not the stack): div16 dividend $C0, divisor $C4, remainder $C2, signs $D8/$DA, temp $DC; div32 $C0/$C2, $C4/$C6, $C8/$CA/$CC/$CE; mul32 $D0/$D2/$D4/$D6; all 16-bit halves live on even addresses (div16.s:19-21).  Item 2.6 addendum: console.s and the string routines reuse this window as scratch - video walk cell $DD..$DF, row-base word $D4/$D5, string walk cell $D8..$DA, fill byte $D7.  Leaf discipline makes the reuse safe: no library entry calls a div/mul helper and no helper calls back, so a byte in the window is live in exactly one routine at a time; the one library nesting (cputs calls cputc) uses disjoint claims - cputs holds $D8..$DA while cputc owns $DD..$DF and $D4/$D5
 UCGS_RUNTIME = $C0
 
 ;SLOT: name=UCGS_PTR addr=$E0 size=3 owner=compiler gen=rw note=3-byte indirect call pointer, g_callind -> __callind (architecture.md:33 "$E0 is a 3-byte pointer"); the apple2gs cell at $E0 is 2 bytes - a documented divergence
@@ -72,3 +72,12 @@ UCGS_CHAROP_HI = $F8
 ;DIVERGENT: addr=$E4 size=3 note=apple2gs keeps $E2..$E9 as swap staging (compiler, writable); ucgs holds $E4..$E6 read-mostly as the software stack pointer cell.  Generated code for one target must never be assembled for the other.
 ;DIVERGENT: addr=$E3 size=1 note=the apple2gs swap word at $E2 writes this pad byte as its high half; ucgs reserves it unwritten so the SSP cell can never alias its neighbours.
 ;DIVERGENT: addr=$E7 size=1 note=pad byte rule repeated between the SSP cell and the temp: written by apple2gs swap staging, reserved on ucgs.
+
+; Bank-$00 mailbox and speed-control cells (ucgs_runtime_probe protocol:
+; PASS writes $A5 to MB_OUT and parks at DONE, FAIL writes $EE then the
+; id to MB_TEXT).  Not data-page slots; listed here so libsrc and the
+; probes share one authority (item 2.6).
+UCGS_MB_TEXT   = $03E0
+UCGS_MB_OUT    = $03F0
+UCGS_MB_RETVAL = $03F2
+UCGS_MB_SPEED  = $03E4

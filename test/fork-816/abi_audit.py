@@ -432,6 +432,17 @@ def check_locks():
     if text is None:
         return
     lock("g_preamble emits .A16/.I16 before any code", preamble_ok(text))
+    # f_libsurface (remediation 2.6): the headers declare the surface and
+    # every member is dispatched in the generated assembly, both targets.
+    LIB_MEMBERS = ("cputc", "cputs", "gotoxy", "clrscr", "memcpy", "memset",
+                   "strlen", "strcmp", "speed_fast", "speed_slow")
+    for tname, atext in (("apple2gs", text), ("ucgs", utext)):
+        called = {m for m in re.findall(r"jsr\w*\s+_(\w+)", atext)} if atext else set()
+        missing = [m for m in LIB_MEMBERS if m not in called]
+        lock(f"f_libsurface dispatches all ten members ({tname})",
+             not missing)
+        if missing:
+            fail(f"    missing jsr: {', '.join(missing)}")
     cg = (ROOT / "src" / "cc65" / "codegen.c").read_text()
     lock("no CPU_65816 == CPU_65816 tautology in codegen.c",
          not re.search(r"CPU_65816\s*==\s*CPU_65816|CPU\s*==\s*CPU_65816\s*==", cg))
@@ -710,9 +721,14 @@ def emit_matrix(write=True):
             a(f"| `{t}/{module}` | {', '.join(f'`{n}`' for n in names) or '-'} | "
               "shape corpus (audit 1) |")
     a("")
-    a("Item 2.6 adds `cputc/cputs/gotoxy/clrscr/memcpy/memset/strlen/strcmp` "
-      "and the `include/` headers; until then neither archive exports them "
-      "and no shape needs them.")
+    a("Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/"
+      "clrscr`, the string modules supply `memcpy/memset/strlen/strcmp`, "
+      "speed.s supplies `speed_fast/speed_slow`, and `include/{apple2gs,"
+      "ucgs}.h` plus the guarded generic `<conio.h>` declare them; "
+      "`f_libsurface` in shape/locks.c dispatches all ten (audit 3 lock). "
+      "`cprintf/cscanf` stay out: the 65816 front end rejects variadics "
+      "(declare.c CPU_65816 guard), so `<conio.h>` hides them for these "
+      "targets.")
     a("")
     a("## Stage A acceptance (`cc65-iigs.md:86-95`)")
     a("")
@@ -736,7 +752,7 @@ def emit_matrix(write=True):
     a("| runtime $C0..$DF vs compiler $E0..$EF disjoint, per target | asminc tables, audit 2 window rule |")
     a("| cross-target slot divergences documented | ledger in asminc/ucgs.inc (`;DIVERGENT:`), audit 2 both directions |")
     a("| generated code never uses the hardware stack | no `,s` operands in `-t ucgs` output (audit 2 scans all corpus asm; `enc/pos1.s` locks the widths where they do exist) |")
-    a("| mailbox cells $03E0/$03F0/$03F2 + speed shadow $03E4 | `A2GS_MB_*` equates in asminc/apple2gs.inc; libsrc conversion lands with 2.6 |")
+    a("| mailbox cells $03E0/$03F0/$03F2 + speed shadow $03E4 | `A2GS_MB_*`/`UCGS_MB_*` equates in the asminc tables; both speed.s files consume theirs (item 2.6) |")
     a("")
     text = "\n".join(lines) + "\n"
     if write:

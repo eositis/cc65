@@ -23,7 +23,7 @@
 
 ;WINDOW: $C0-$EF
 
-;SLOT: name=A2GS_RUNTIME addr=$C0 size=32 owner=runtime gen=none note=mul16, mul32, div16, div32 scratch (leaves, no nesting): div16 dividend $C0, divisor $C4, remainder $C8, carry $CA, signs $D0/$D2; div32 $C0/$C2, $C4/$C6, $C8/$CA/$CC
+;SLOT: name=A2GS_RUNTIME addr=$C0 size=32 owner=runtime gen=none note=mul16, mul32, div16, div32 scratch (leaves, no nesting): div16 dividend $C0, divisor $C4, remainder $C8, carry $CA, signs $D0/$D2; div32 $C0/$C2, $C4/$C6, $C8/$CA/$CC.  Item 2.6 addendum: console.s and the string routines reuse this window as scratch - walk cell $DC/$DD, second walk cell $DA/$DB, fill byte $D7.  Leaf discipline makes the reuse safe: no library entry calls a div/mul helper and no helper calls back, so a byte in the window is live in exactly one routine at a time; the one library nesting (cputs calls cputc) uses disjoint claims - cputs holds $DA/$DB while cputc owns $DC/$DD
 A2GS_RUNTIME = $C0
 
 ;SLOT: name=A2GS_CALLIND addr=$E0 size=2 owner=compiler gen=rw note=indirect call target, g_callind -> __callind (jmp ($E0))

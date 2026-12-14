@@ -14,14 +14,19 @@
 ; temporary 8 bit accumulator; without it the assembler emits a 16 bit
 ; operand for ora #$80 and the dangling high byte executes as BRK.
 ;
-; The fast entry also records the speed byte at $03E4, the shadow the
-; test harnesses read to prove the image really ran at 2.8 MHz.
+; The fast entry also records the speed byte at the mailbox shadow the
+; test harnesses read.  The shadow stores the REQUESTED speed (a plain
+; $80/$00), never a CYAREG readback: the read at $E0C036 is not pinned
+; on every emulator, so derived bits could be garbage (item 2.6).
+; The address comes from asminc/apple2gs.inc, the single authority.
 ;
 
         .setcpu "65816"
         .p816
         .a16
         .i16
+
+        .include "apple2gs.inc"
 
         .export         _speed_fast
         .export         _speed_slow
@@ -34,7 +39,8 @@ _speed_fast:
         lda     $E0C036         ; 24 bit addressing, 8 bit load ($AF)
         ora     #$80            ; CYAREG bit 7: 2.8 MHz
         sta     $E0C036         ; 8 bit store ($8F)
-        sta     $03E4           ; speed shadow for the harnesses
+        lda     #$80
+        sta     A2GS_MB_SPEED   ; shadow = requested speed, not a readback
         rep     #$20            ; M = 0: A back to 16 bit
         .a16
         rts
@@ -45,7 +51,8 @@ _speed_slow:
         lda     $E0C036
         and     #$7F            ; CYAREG bit 7 clear: 1 MHz
         sta     $E0C036
-        sta     $03E4
+        lda     #$00
+        sta     A2GS_MB_SPEED   ; see _speed_fast: shadow = requested state
         rep     #$20
         .a16
         rts

@@ -98,8 +98,14 @@ void __fastcall__ cputs (const char* s);
 void __fastcall__ cputsxy (unsigned char x, unsigned char y, const char* s);
 /* Same as "gotoxy (x, y); puts (s);" */
 
+#if !defined (__APPLE2GS__) && !defined (__UCGS__)
+/* The 65816 front end rejects variadic declarations (declare.c, the
+** CPU_65816 guard added by the fork), so the two ellipsis prototypes
+** stay out of the apple2gs/ucgs surface; every other conio member is
+** implemented there (remediation item 2.6). */
 int cprintf (const char* format, ...);
 /* Like printf(), but uses direct screen output */
+#endif
 
 int __fastcall__ vcprintf (const char* format, va_list ap);
 /* Like vprintf(), but uses direct screen output */
@@ -110,8 +116,10 @@ char cgetc (void);
 ** 1 (see below), a blinking cursor is displayed while waiting.
 */
 
+#if !defined (__APPLE2GS__) && !defined (__UCGS__)
 int cscanf (const char* format, ...);
-/* Like scanf(), but uses direct keyboard input */
+/* Like scanf(), but uses direct keyboard input (see cprintf above) */
+#endif
 
 int __fastcall__ vcscanf (const char* format, va_list ap);
 /* Like vscanf(), but uses direct keyboard input */

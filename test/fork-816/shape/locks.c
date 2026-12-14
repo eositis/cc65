@@ -84,3 +84,34 @@ void f_initauto_big (void) { char buf[200] = "x"; i_sink = buf[3]; }
    must carry no copy loop; the g_initstatic 65816 arms are on standby
    until a front end starts calling them. */
 void f_initstatic (void) { static int sloc[2] = {7, 8}; i_sink = sloc[1]; }
+
+/* f_libsurface (remediation 2.6): the ten library members are declared
+   through <conio.h>/<string.h>/<apple2gs.h>/<ucgs.h> and every call
+   emits a jsr in the generated assembly for both targets; the audit
+   asserts the dispatch.  Runtime behavior is covered by the harness
+   probes (uC-GS), archive exports by the COVERAGE matrix. */
+#if defined(__APPLE2GS__) || defined(__UCGS__)
+#include <conio.h>
+#include <string.h>
+#if defined(__APPLE2GS__)
+#include <apple2gs.h>
+#else
+#include <ucgs.h>
+#endif
+
+static char f_buf[8];
+
+void f_libsurface (void)
+{
+    cputc ('x');
+    cputs ("hi");
+    gotoxy (1, 2);
+    clrscr ();
+    memcpy (f_buf, "abc", 4);
+    memset (f_buf, 'z', 4);
+    i_sink = (int) strlen ("abcd");
+    i_sink = strcmp ("ab", "ac");
+    speed_fast ();
+    speed_slow ();
+}
+#endif
