@@ -1,0 +1,204 @@
+<!doctype linuxdoc system>
+
+<article>
+<title>Apple&nbsp;&rsqb;&lsqb;gs specific information for cc65
+<author>
+
+<abstract>
+An overview of the apple2gs target of this 65816 fork: the binary format,
+the memory layout, the startup contract, and the pitfalls specific to the
+platform.
+</abstract>
+
+<!-- Table of contents -->
+<toc>
+
+<!-- Begin the document -->
+
+<sect>Overview<p>
+
+The <tt/apple2gs/ target generates 65816 code for the
+Apple&nbsp;&rsqb;&lsqb;gs in native mode. The compiler preamble emits <tt/.setcpu
+"65816"/, <tt/.P816/, <tt/.A16/ and <tt/.I16/, so every function sees the
+state the machine is in: M and X 16 bit, direct page $0000, data bank $00,
+the hardware stack owning the whole $1000-$1FFF window with the stack
+pointer at &dollar;1FFF. <tt/int/ is 16 bits wide and pointers are 16-bit
+near addresses inside bank&nbsp;$00.
+
+This is a flat, bare-metal model: one bank, one segment of code and data,
+no operating system calls. It is <em/not the GS/OS program model: the
+image is not an S16 or any other file type GS/OS knows about, and nothing
+in this target uses the General Tool Box. See <ref id="binary-format"
+name="Binary format"> below.
+
+
+<sect>Binary format<label id="binary-format"><p>
+
+The linker produces one raw binary. Its first byte sits at bank&nbsp;$00
+offset &dollar;2000, and the <tt/STARTUP/ segment is placed first, so the
+program is entered at &dollar;2000 with no header, load table, or
+relocation information. A monitor or loader places the image, sets the
+program counter to &dollar;2000, and goes; the uC-GS test harness
+(GSSquared, ROM 01, 8&nbsp;MB) runs programs exactly that way. The start
+up sequence switches the CPU into native mode itself (it begins with
+<tt/sei/, <tt/clc/, <tt/xce/), so a hand-off that still has the
+instruction-fetch emulation flag set works as well.
+
+Running under GS/OS is not supported by this target today: programs are
+neither GS/OS file types nor address-space aware, and no launcher is
+shipped. GS/OS or ProDOS boot support is future work tracked in the uC-GS
+remediation plan.
+
+
+<sect>Memory layout<p>
+
+The standard configuration assumes this map (see also <tt/cfg/apple2gs.cfg/):
+
+<descrip>
+  <tag/&dollar;0000-$00FF/
+  Direct page. It must stay 0; the compiler and the runtime library keep
+  their scratch here (see <ref id="dp-usage" name="Direct page usage">).
+
+  <tag/&dollar;0100-$02FF/
+  Firmware scratch. Do not use.
+
+  <tag/&dollar;03E0-$03F3/
+  Mailbox cells: &dollar;03E0 text mailbox, &dollar;03E4 speed shadow,
+  &dollar;03F0 done mailbox, &dollar;03F2 return value. The start up code
+  writes the completion cells; the harnesses read the speed shadow.
+
+  <tag/&dollar;0400-$07FF/
+  Text screen, 40-column page mode. The console uses three rows of 40
+  high-bit-ASCII cells at &dollar;0400, &dollar;0480 and &dollar;0500,
+  blank cell &dollar;A0.
+
+  <tag/&dollar;1000-$1FFF/
+  Hardware stack. The start up code sets &dollar;1FFF so a deep call
+  chain grows away from the direct page instead of into page&nbsp;$00.
+
+  <tag/&dollar;2000-$7FFF/
+  The image: <tt/STARTUP/, <tt/CODE/, <tt/RODATA/, <tt/DATA/,
+  <tt/BSS/.
+</descrip>
+
+
+<sect>Linker configurations<p>
+
+<tt/-t apple2gs/ selects the default configuration <tt/apple2gs.cfg/,
+which ships in the <tt/cfg/ directory of the tool tree: one raw binary
+region at &dollar;2000, size &dollar;6000, <tt/fill = yes/ and
+<tt/fillval = $00/, segments <tt/STARTUP/, <tt/CODE/, <tt/RODATA/,
+<tt/DATA/ and <tt/BSS/. Use <tt/-C somefile.cfg/ to replace it (the two
+options are mutually exclusive); the <tt/BSS/ region must stay declared
+so the start up code can find and clear it. The start up module always
+comes from <tt/lib/apple2gs.lib/ through the linker's startup symbol
+&mdash;a program never supplies a private crt0.
+
+The one-shot command is
+
+<quote><verb>
+cl65 -t apple2gs -o prog.bin prog.c
+</verb></quote>
+
+and the manual pipeline does the same thing in three tools:
+
+<quote><verb>
+cc65 -t apple2gs -o prog.s prog.c
+ca65 -o prog.o prog.s
+ld65 -C cfg/apple2gs.cfg -o prog.bin prog.o lib/apple2gs.lib
+</verb></quote>
+
+
+<sect>Start up and program completion<p>
+
+The library start up runs, in order: <tt/sei/; <tt/clc/; <tt/xce/ (native
+mode); <tt/rep #$30/ (16 bit registers); stack pointer &dollar;1FFF;
+direct page $0000; data bank $00; a call to <tt/speed_fast/ (2.8&nbsp;MHz,
+and it records the speed byte at &dollar;03E4 for the harnesses); a
+byte-wise clear of the whole <tt/BSS/ region, so a program re-run in
+place over a dirty image never inherits stale data; and <tt/jsr _main/.
+
+There is no exit protocol and no return to any operating system. When
+<tt/main/ returns, the start up code stores the low byte of the return
+value at &dollar;03F2, then marks the done mailbox at &dollar;03F0 with
+&dollar;A5 for a zero return or &dollar;EE for a nonzero one, and parks
+the CPU in a tight loop. A loader or harness polls those cells to learn
+the result.
+
+
+<sect>Calling convention<p>
+
+Arguments are pushed on the hardware stack left to right, the last
+argument arrives in <tt/A/ as well (a 32-bit last argument arrives in
+<tt/A:X/), and the caller pops the arguments after the call. Return
+values are in <tt/A/, or <tt/A:X/ low-then-high for 32-bit values.
+<tt/char/ values are widened to 16 bits on the way in and out, but their
+operations stay 8-bit. The compiler-internal view of the frame, including
+the stack-relative slot access and the helper routine contract, is in the
+<url url="cc65-intern.html" name="compiler internals manual">.
+
+
+<sect>Direct page usage<label id="dp-usage"><p>
+
+The runtime library and the compiler own &dollar;C0..$EF of the direct
+page; user code, C or assembly, must not read or write that window.
+
+<descrip>
+  <tag/&dollar;C0-$DF/
+  Runtime scratch: divide and multiply helper slots, the console and
+  string walk cells. Leaf discipline keeps one live value per byte.
+
+  <tag/&dollar;E0-$E1/
+  Indirect-call target (compiler emitted).
+
+  <tag/&dollar;E2-$E9/
+  Swap staging (compiler emitted).
+
+  <tag/&dollar;EA-$ED/
+  Wide-operand staging words (compiler emitted).
+
+  <tag/&dollar;EE-$EF/
+  Byte spill and the reserved byte (compiler emitted).
+</descrip>
+
+The authoritative table is <tt/asminc/apple2gs.inc/; the per-file
+comments in <tt/libsrc/apple2gs/ describe the same map, and the
+<tt/test/fork-816/abi_audit.py/ gate checks every generated operand
+against it.
+
+
+<sect>Platform specific header files<p>
+
+Programs containing &rsqb;&lsqb;gs-specific code may use the <tt/apple2gs.h/
+header file. It declares the speed-control pair <tt/speed_fast/ and
+<tt/speed_slow/, documented in the <url url="funcref.html" name="function
+reference">.
+
+The console lives in <tt/conio.h/ but implements only four routines:
+<tt/cputc/, <tt/cputs/, <tt/gotoxy/ and <tt/clrscr/, on the 40&nbsp;&times;3
+screen described above (coordinates are zero based, writes wrap at column
+40, there is no scrolling). This is explicitly <em/not a full
+<tt/conio.h/ implementation: there is no <tt/cprintf/, and there is no
+keyboard input of any kind. The string helpers <tt/memcpy/, <tt/memset/,
+<tt/strlen/ and <tt/strcmp/ live in <tt/string.h/.
+
+
+<sect>Limitations<p>
+
+<itemize>
+<item><tt/float/, <tt/double/, <tt/long long/ and variadic calls are
+clean compile errors on both 65816 targets, never internal compiler
+asserts.
+<item>No stdio and no <tt/malloc/ are linked for this target.
+<item>Register variables are not supported.
+<item>A function's stack-relative slot window is 256 bytes; a frame
+beyond it is rejected with a compile error. Widening the window with the
+32-bit direct-page-long stack addressing mode is a known follow-up.
+<item>The program never regains control after <tt/main/ returns: the
+start up parks the CPU (see <ref id="binary-format" name="Binary
+format">). GS/OS, tool box, and interrupt-driven background work are out
+of scope for this target.
+</itemize>
+
+
+</article>

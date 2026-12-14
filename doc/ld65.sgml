@@ -164,6 +164,7 @@ Here is a description of all of the command-line options:
   <item>module
   <item>apple2
   <item>apple2enh
+  <item>apple2gs
   <item>atari2600
   <item>atari
   <item>atarixl
@@ -184,11 +185,17 @@ Here is a description of all of the command-line options:
   <item>sim65c02
   <item>supervision
   <item>telestrat
+  <item>ucgs
   <item>vic20
   </itemize>
 
   There are a few more targets defined but neither of them is actually
   supported.
+
+  The <tt/apple2gs/ and <tt/ucgs/ targets ship their default configuration
+  as the files <tt/apple2gs.cfg/ and <tt/ucgs.cfg/ in the <tt/cfg/ directory
+  of the tool tree; the linker picks that file up when <tt/-t/ selects one
+  of the two targets, the same way it does for all targets above.
 
 
   <tag><tt>-u sym[:addrsize], --force-import sym[:addrsize]</tt></tag>

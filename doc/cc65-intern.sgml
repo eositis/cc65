@@ -135,5 +135,66 @@ it may clobber any of these itself:
 </itemize>
 
 
+<sect>65816 targets<p>
+
+The <tt/apple2gs/ and <tt/ucgs/ targets of this fork share the machine
+model: the emitted preamble carries <tt/.setcpu "65816"/, <tt/.P816/,
+<tt/.A16/ and <tt/.I16/, so generated code always sees 16-bit M and X,
+direct page $0000 and data bank $00. The differences that matter to the
+back end are summarized in the two target manuals (<url
+url="apple2gs.html" name="apple2gs.html"> and <url url="ucgs.html"
+name="ucgs.html">); this section documents what assembly mixed into a
+program must honor.
+
+<sect1>Incoming arguments<p>
+
+On <tt/apple2gs/ the incoming arguments are read with stack-relative
+access from the hardware stack: the first argument sits at <tt/$3,s/,
+directly above the two-byte return address stored at <tt/1,s/, and the
+frame base the compiler tracks counts from there. This is the geometry
+proven by the runtime oracle corpus; the per-file comments under
+<tt/libsrc/apple2gs/ state it file by file.
+
+On <tt/ucgs/ arguments arrive as four-byte little-endian slots on the
+software stack, addressed through the three-byte software stack pointer
+cell at direct page &dollar;E4..$E6; the callee never rewrites that cell
+outside its prologue and epilogue.
+
+Results are returned in <tt/A/ (16-bit) or <tt/A:X/ low-then-high
+(32-bit). The full direct-page scratch map of each target is the table in
+<tt/asminc/apple2gs.inc/ respectively <tt/asminc/ucgs.inc/; the
+<tt/test/fork-816/abi_audit.py/ gate parses those tables and checks every
+generated operand against them, including the rule that the two targets
+may not share an address whose owner differs.
+
+<sect1>Divide and multiply helper ABI<p>
+
+The arithmetic helpers are library routines entered with <tt/jsr/. On
+<tt/apple2gs/ the contract is: 16-bit division takes the divisor in
+<tt/A/ and the dividend at <tt/$3,s/; <tt/__div16/ returns the quotient
+in <tt/A/ and <tt/__mod16/ the remainder, with <tt/__udiv16/ and
+<tt/__umod16/ as the unsigned entries that skip the sign steps; the
+caller then pops the operand with <tt/ply/. 32-bit division takes the
+divisor in <tt/A:X/ (low then high) and the dividend at <tt/$3,s/ and
+<tt/$5,s/, returns the result in <tt/A:X/, and is cleaned with two
+<tt/ply/ instructions. Multiplication is the same shape: <tt/__mul16/
+takes the right-hand side in <tt/A/ and the left-hand side at
+<tt/$3,s/, returning the low word in <tt/A/; <tt/__mul32/ uses
+<tt/A:X/ and both operand slots and returns <tt/A/X/. Signed division
+works on magnitudes and fixes the signs afterwards, quotient sign as the
+xor, remainder following the dividend, truncation toward zero; the stage,
+sign and core steps share subroutines. All scratch stays inside the
+&dollar;C0-$DF runtime window.
+
+On <tt/ucgs/ the helpers do not read the hardware stack at all: operands
+and results travel through direct-page slots in the same window (for
+16-bit division: dividend &dollar;C0, remainder &dollar;C2, divisor
+&dollar;C4, with the sign and temporary cells above them), and every
+16-bit half lives at an even address. This contract is precisely what
+the runtime-library rewrite for the performance target must not break:
+the helper entry names, operand locations, result registers and caller
+cleanup above are frozen, and the oracle corpus plus the audit gate
+enforce them.
+
 
 </article>

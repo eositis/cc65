@@ -56,18 +56,13 @@ TARGETS = ("apple2gs", "ucgs")
 # Targets this fork adds; doc parity is judged on these.
 FORK_TARGETS = ("apple2gs", "ucgs")
 
-# Frozen until item 3.2 (docs/cc65-65816-remediation.md) lands the SGML
-# pages.  Same discipline as EXPECTED in uC-GS harness/ucgs_corpus_gate.py:
-# an entry that starts passing is a finding, so the table only shrinks
-# deliberately.  Key shape: "<file>:<kind>:<token>".
-KNOWN_DOC_GAPS = {
-    "cc65.sgml:-t:apple2gs":   "target missing from the cc65.sgml -t list; item 3.2 adds it",
-    "cc65.sgml:-t:ucgs":       "target missing from the cc65.sgml -t list; item 3.2 adds it",
-    "ld65.sgml:-t:apple2gs":   "target missing from the ld65.sgml -t list; item 3.2 adds it",
-    "ld65.sgml:-t:ucgs":       "target missing from the ld65.sgml -t list; item 3.2 adds it",
-    "cc65.sgml:macro:__APPLE2GS__": "predefined-macro list lacks __APPLE2GS__; item 3.2",
-    "cc65.sgml:macro:__UCGS__":     "predefined-macro list lacks __UCGS__; item 3.2",
-}
+# Frozen doc-parity gap table (see docs/cc65-65816-remediation.md).  The
+# six entries frozen for item 3.2 were deleted when the SGML pages
+# landed.  Same discipline as EXPECTED in uC-GS harness/ucgs_corpus_gate
+# .py: the table is shrink-only and a key whose gap has closed (or a gap
+# that closes while its key is listed) is a finding.
+# Key shape: "<file>:<kind>:<token>".
+KNOWN_DOC_GAPS = {}
 
 MNEMONICS = frozenset("""
 adc and asl bbk bit bra brk clc cld cli clv cmp cpx cpy dec dex dey eor inc
@@ -671,8 +666,11 @@ def check_docs():
         if not page.exists():
             continue
         exports = archive_exports(t)
-        headers = " ".join(p.read_text() for p in (ROOT / "include").glob("*.h"))
-        headers += " ".join(p.read_text() for p in (ROOT / "include" / t).glob("*.h")) \
+        # latin-1: some upstream headers under include/ are not UTF-8,
+        # and the symbol scan below is byte-shape based anyway.
+        headers = " ".join(p.read_text(encoding="latin-1")
+                           for p in (ROOT / "include").glob("*.h"))
+        headers += " ".join(p.read_text(encoding="latin-1") for p in (ROOT / "include" / t).glob("*.h")) \
             if (ROOT / "include" / t).is_dir() else ""
         for sym in set(re.findall(r"__[A-Za-z0-9_]{3,}", page.read_text())):
             if sym not in exports and sym not in headers:

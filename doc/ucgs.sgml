@@ -1,0 +1,211 @@
+<!doctype linuxdoc system>
+
+<article>
+<title>uC-GS specific information for cc65
+<author>
+
+<abstract>
+An overview of the ucgs target of this 65816 fork: the entry contract of
+the expansion system, the 32-bit type model, the software stack, and the
+points where generated code diverges from the apple2gs target.
+</abstract>
+
+<!-- Table of contents -->
+<toc>
+
+<!-- Begin the document -->
+
+<sect>Overview<p>
+
+The <tt/ucgs/ target generates 65816 native-mode code for uC-GS, the
+65816 expansion system for the Apple&nbsp;&rsqb;&lsqb;gs. Programs are
+loaded into expansion RAM by the uC-GS phase-1 loader and run with M, X
+and I 16 bit, direct page $0000 and data bank $00. Unlike the
+<tt/apple2gs/ target, this model has a 32-bit integer type: <tt/int/,
+<tt/long/ and all pointers are 32 bits wide, and the local frame lives on
+a software stack in expansion RAM rather than on the 65816 hardware
+stack.
+
+The ucgs target is not a General Tool Box or SGS program model: it does
+not emulate Apple's IIGS:SGS or GS-C32 calling styles, generates no
+<tt/JSL $E10000/ tool box entries, and does not produce GS/OS program
+launchers. See <ref id="firmware" name="Firmware entry points">.
+
+
+<sect>Binary format and entry contract<p>
+
+The linker produces one raw binary (default configuration
+<tt/cfg/ucgs.cfg/: the image region is declared with the <tt/bank/
+attribute, bank&nbsp;$02, start &dollar;8000, size &dollar;6000; the
+attribute matters because the code generator stages a 16-bit bank
+literal for far operand staging). The uC-GS phase-1 loader pulls the
+image in at &dollar;028000 and enters it with <tt/jml/: at the first
+instruction of the image the CPU is native with M = X = I 16 bit, program
+bank $02, program counter &dollar;8000, data bank $00, direct page
+$0000, hardware stack pointer &dollar;01FF, running at 2.8&nbsp;MHz. The
+image itself never executes <tt/xce/ &mdash; the loader already left the
+CPU native.
+
+The library start up seeds the software stack pointer cell (three bytes
+at bank-$00 direct page &dollar;E4..$E6) with &dollar;031000 and calls
+<tt/main/. There is no return address: the loader entered through a long
+jump. When <tt/main/ returns, the start up parks the CPU in a branch
+loop; the program signals completion itself. The acceptance protocol used
+by the uC-GS harnesses is: on success write &dollar;A5 to the done
+mailbox at &dollar;03F0; on failure write &dollar;EE to &dollar;03F0 and
+put a small failure id in the text mailbox at &dollar;03E0.
+
+
+<sect>Type model<p>
+
+<descrip>
+  <tag/<tt/int// 32 bits.
+  <tag/<tt/long// 32 bits, the same width as <tt/int/.
+  <tag/pointers/ 32 bits. The machine address is 24-bit little-endian
+  with the top byte 0; a pointer value therefore keeps its low word
+  meaningful even though the upper half is currently zero.
+  <tag/<tt/short// 16 bits.
+  <tag/<tt/char// 8 bits, signed, widened to a 4-byte slot whenever it
+  travels on the software stack or in a register pair.
+</descrip>
+
+
+<sect>Memory layout<p>
+
+The image (code, read-only data, initialized data, and the zero page
+that the start up clears) lives in bank&nbsp;$02 at &dollar;8000 up. The
+uC-GS firmware side owns bank&nbsp;$00: the three 40-column text rows at
+&dollar;0400, &dollar;0480 and &dollar;0500 (blank cell &dollar;A0,
+high-bit ASCII), the speed shadow at &dollar;03E4 and the mailbox cells
+&dollar;03E0, &dollar;03F0 and &dollar;03F2. Because the data bank is
+$00, bank-$00 bytes are reached with absolute and direct forms, and
+anything else with the long forms; the software stack grows down from
+&dollar;031000 in expansion RAM, below the image, and is not reserved by
+the linker configuration.
+
+
+<sect>Calling convention<p>
+
+There is a single register convention. The last argument arrives in
+<tt/A/, and in <tt/A:X/ when 32 bits are needed (<tt/A/ holds bits 0-15,
+<tt/X/ bits 16-31, or the bank byte for a pointer); every earlier
+argument sits on the software stack as a caller-pushed 4-byte
+little-endian slot, the <em/j-th-most-recent/ argument at
+<tt/[SSP+4*j]/. The caller releases slots by moving the software stack
+pointer back; the callee never rewrites the software stack pointer cell
+except through its own prologue and epilogue. Return values follow the
+same register rule: 16-bit results in <tt/A/, 32-bit results in
+<tt/A:X/ low-then-high.
+
+Within bank&nbsp;$02 the compiler uses <tt/jsr/ and <tt/rts/; crossing a
+bank boundary uses <tt/jsl/ and <tt/rtl/. Generated code never does
+that on its own &mdash; cross-bank entry points are the assembly side of
+the system (see below).
+
+
+<sect>Firmware entry points<label id="firmware"><p>
+
+Firmware is reached through the <tt/spcall/ thunk written in uC-GS's own
+assembly sources (<tt/src/asm/spcall.i/ in the uC-GS repository, entered
+with <tt/jsr spcall/ and <tt/jsr spcallx/). That thunk is not a C call:
+C code calls a hand-written assembly routine built from it, and the
+compiler never emits firmware calls itself. General Tool Box entry stays
+a 16-bit <tt/JSL $E10000/ affair owned by the firmware side; the
+compiler-generated program code does not perform tool box calls.
+
+
+<sect>Direct page usage<p>
+
+The runtime library and the compiler own direct page &dollar;C0..$F9;
+user code, C or assembly, must not read or write that window. The
+authoritative table is <tt/asminc/ucgs.inc/ and the
+<tt/test/fork-816/abi_audit.py/ gate checks every generated operand
+against it.
+
+<descrip>
+  <tag/&dollar;C0-$DF/
+  Runtime scratch shared with the divide and multiply helpers. Unlike
+  apple2gs, the helpers exchange operands through these slots instead of
+  through the stack. Every 16-bit half in this window lives at an
+  <em/even/ address &mdash; the slot-passing helper ABI assumes even
+  halves, and generated code must keep them even.
+  <tag/&dollar;E0-$E2/
+  Three-byte indirect-call pointer (compiler emitted).
+  <tag/&dollar;E3/
+  Pad.
+  <tag/&dollar;E4-$E6/
+  The software stack pointer, three bytes. System-owned; updated only by
+  read-modify-write sequences.
+  <tag/&dollar;E7/
+  Pad.
+  <tag/&dollar;E8-$E9/
+  Temporary (compiler emitted).
+  <tag/&dollar;EA-$ED/
+  Cell load and store staging pair (compiler emitted).
+  <tag/&dollar;EE-$EF/
+  Byte spill and the reserved byte (compiler emitted).
+  <tag/&dollar;F0/
+  Index register stash (compiler emitted).
+  <tag/&dollar;F1-$F5/
+  Pads.
+  <tag/&dollar;F6-$F9/
+  Character-operation merge pair (compiler emitted).
+</descrip>
+
+
+<sect>Divergences from the apple2gs target<p>
+
+Both targets share the 65816 code generator backend, so the same C can
+compile to structurally different code; the ledger comment lines in the
+two <tt/asminc/ include files mark the divergent slots.
+
+<itemize>
+<item><em/Type widths./ <tt/int/ and pointers are 16 bits on apple2gs,
+32 bits on ucgs.
+<item><em/Stack./ apple2gs uses the hardware stack with stack-relative
+slot access; ucgs uses a software stack addressed through the cell at
+&dollar;E4.
+<item><em/Helper ABI./ apple2gs divide and multiply helpers take stack
+operands and the caller pops them afterwards; ucgs helpers take
+direct-page slots inside the &dollar;C0-$DF window.
+<item><em/Frame geometry./ Because argument slots and pointer values are
+twice as wide, the shared back end emits different switch table depths,
+structure copy sizes and frame sizes for the same source.
+<item><em/Slot ownership./ Direct page byte &dollar;E4 is swap staging
+on apple2gs but the software stack pointer low byte on ucgs, and
+&dollar;E0 holds two bytes on apple2gs versus three on ucgs; assembly
+written against one map must not be assembled for the other target.
+<item><em/Hand-off./ apple2gs start up performs the mode transition
+itself from either processor state; ucgs enters native at the long jump
+from the loader and never executes that instruction.
+<item><em/Completion./ apple2gs start up writes the done mailbox from
+the return value of <tt/main/; ucgs programs write the mailbox
+themselves and the start up only parks the CPU.
+</itemize>
+
+
+<sect>Platform specific header files<p>
+
+Programs may include <tt/ucgs.h/ for the platform helpers,
+<tt/conio.h/ for the four implemented console routines (<tt/cputc/,
+<tt/cputs/, <tt/gotoxy/, <tt/clrscr/ &mdash; zero based coordinates on
+the three text rows, no scrolling, no keyboard input, and explicitly
+<em/not a full <tt/conio.h/: no <tt/cprintf/), and <tt/string.h/ for
+<tt/memcpy/, <tt/memset/, <tt/strlen/ and <tt/strcmp/.
+
+
+<sect>Limitations<p>
+
+<itemize>
+<item><tt/float/, <tt/double/, <tt/long long/ and variadic calls are
+clean compile errors on both 65816 targets, never internal compiler
+asserts.
+<item>No stdio and no <tt/malloc/ are linked for this target.
+<item>Register variables are not supported.
+<item>There is no operating system to hand control back to; completion
+is a mailbox write followed by the park loop (see <ref id="firmware"
+name="Firmware entry points"> for what the program may call instead).
+</itemize>
+
+
+</article>

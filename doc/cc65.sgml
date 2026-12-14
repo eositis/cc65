@@ -403,6 +403,7 @@ Here is a description of all the command line options:
   <item>none
   <item>apple2
   <item>apple2enh
+  <item>apple2gs (Apple //gs in 65816 native mode, see <url url="apple2gs.html" name="apple2gs.html">)
   <item>atari
   <item>atarixl
   <item>atmos
@@ -423,6 +424,7 @@ Here is a description of all the command line options:
   <item>sim65c02
   <item>supervision
   <item>telestrat
+  <item>ucgs (the uC-GS 65816 expansion system, see <url url="ucgs.html" name="ucgs.html">)
   <item>vic20
   </itemize>
 
@@ -837,6 +839,10 @@ The compiler defines several macros at startup:
 
   This macro is defined if the target is the enhanced Apple //e (-t apple2enh).
 
+  <tag><tt>__APPLE2GS__</tt></tag>
+
+  This macro is defined if the target is the Apple //gs in 65816 native mode (-t apple2gs). Macro <tt>__APPLE2__</tt> is defined as well.
+
   <tag><tt>__ATARI2600__</tt></tag>
 
   This macro is defined if the target is the Atari 2600 game console.
@@ -996,6 +1002,10 @@ The compiler defines several macros at startup:
 
   This macro expands to the time of translation of the preprocessing
   translation unit in the form "hh:mm:ss".
+
+  <tag><tt>__UCGS__</tt></tag>
+
+  This macro is defined if the target is the uC-GS expansion system (-t ucgs).
 
   <tag><tt>__VIC20__</tt></tag>
 

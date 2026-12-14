@@ -107,6 +107,14 @@ function.
 </itemize>
 
 
+<sect1><tt/apple2gs.h/<label id="apple2gs.h"><p>
+
+<itemize>
+<item><ref id="speed_fast" name="speed_fast">
+<item><ref id="speed_slow" name="speed_slow">
+</itemize>
+
+
 <sect1><tt/assert.h/<label id="assert.h"><p>
 
 <itemize>
@@ -799,6 +807,14 @@ communication, see also <tt>testcode/lib/ser-test.c</tt>.
 </itemize>
 
 (incomplete)
+
+
+<sect1><tt/ucgs.h/<label id="ucgs.h"><p>
+
+<itemize>
+<item><ref id="speed_fast" name="speed_fast">
+<item><ref id="speed_slow" name="speed_slow">
+</itemize>
 
 
 <sect1><tt/vic20.h/<label id="vic20.h"><p>
@@ -6680,6 +6696,45 @@ switching the CPU into single clock mode.
 <ref id="fast" name="fast">,
 <ref id="isfast" name="isfast">,
 <tag/Example/None.
+</descrip>
+</quote>
+
+
+<sect1>speed_fast<label id="speed_fast"><p>
+
+<quote>
+<descrip>
+<tag/Function/Switches the CPU to 2.8&nbsp;MHz.
+<tag/Header/<tt/<ref id="apple2gs.h" name="apple2gs.h">/ or
+<tt/<ref id="ucgs.h" name="ucgs.h">/ (target specific)
+<tag/Declaration/<tt/void __fastcall__ speed_fast (void);/
+<tag/Description/Sets the high-speed bit of the memory control register
+and records the resulting speed byte in the shadow cell at &dollar;03E4,
+so a test harness can verify the switch without reading hardware. The
+index registers survive the call.
+<tag/Availability/The apple2gs and ucgs targets of the 65816 fork only.
+<tag/Notes/<itemize>
+<item>This routine is not part of <tt/conio.h/; it is reached through
+the target headers above.
+</itemize>
+<tag/See also/<ref id="speed_slow" name="speed_slow">
+</descrip>
+</quote>
+
+
+<sect1>speed_slow<label id="speed_slow"><p>
+
+<quote>
+<descrip>
+<tag/Function/Switches the CPU to the slow (1&nbsp;MHz compatible) speed.
+<tag/Header/<tt/<ref id="apple2gs.h" name="apple2gs.h">/ or
+<tt/<ref id="ucgs.h" name="ucgs.h">/ (target specific)
+<tag/Declaration/<tt/void __fastcall__ speed_slow (void);/
+<tag/Description/Clears the high-speed bit of the memory control
+register and updates the shadow cell at &dollar;03E4. The index
+registers survive the call.
+<tag/Availability/The apple2gs and ucgs targets of the 65816 fork only.
+<tag/See also/<ref id="speed_fast" name="speed_fast">
 </descrip>
 </quote>
 
