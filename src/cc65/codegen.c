@@ -84,13 +84,18 @@ static void typeerror (unsigned type)
 
 
 
-static void CheckLocalOffs (unsigned Offs)
-/* Check the offset into the stack for 8bit range */
+static int CheckLocalOffs (unsigned Offs)
+/* Check the offset into the stack for 8bit range.  Returns 0 (and has
+** reported the error) when the offset is out of range, so emitters can
+** return instead of falling through with a garbage operand.
+*/
 {
     if (Offs >= 256) {
         /* Too many local vars */
         Error ("Too many local variables");
+        return 0;
     }
+    return 1;
 }
 
 
@@ -1980,10 +1985,19 @@ void g_getlocal (unsigned Flags, int Offs)
         return;
     }
     if (CPU == CPU_65816) {
+        /* Check exactly the offsets the 6502 tail arms hand to
+        ** CheckLocalOffs, and leave the function with the error
+        ** reported when the window check fails: without the return,
+        ** the invariant asserts below turn the ordinary "Too many
+        ** local variables" diagnostic into SIGABRT on -t apple2gs
+        ** (remediation 2.7).
+        */
         Offs -= StackPtr;
         switch (Flags & CF_TYPEMASK) {
             case CF_CHAR:
-                CheckLocalOffs (Offs);
+                if (!CheckLocalOffs (Offs)) {
+                    return;
+                }
                 assert((Offs + 1 >= 0) && (Offs + 1 <= 256));
                 if ((Flags & CF_FORCECHAR) || (Flags & CF_TEST)) {
                     AddCodeLine("lda $%02x,s", Offs + 1);
@@ -2006,12 +2020,16 @@ void g_getlocal (unsigned Flags, int Offs)
 
                 break;
             case CF_INT:
-                CheckLocalOffs (Offs);
+                if (!CheckLocalOffs (Offs + 1)) {
+                    return;
+                }
                 assert((Offs + 1 >= 0) && (Offs + 1 <= 256));
                 AddCodeLine("lda $%02X,s", Offs + 1);
                 break;
             case CF_LONG:
-                CheckLocalOffs(Offs);
+                if (!CheckLocalOffs(Offs + 3)) {
+                    return;
+                }
                 assert((Offs + 3 >= 0) && (Offs + 3 <= 256));
                 /* The long occupies two 16-bit stack slots: the low word
                 ** is at Offs + 1, the high word at Offs + 3. Beware: With

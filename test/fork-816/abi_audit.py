@@ -538,6 +538,18 @@ def check_locks():
              and "sta $E8" not in tgt and "tsc" not in tgt
              and not any(l.startswith("ldx #") for l in tgt))
 
+    # Remediation 2.7: an over-window frame must produce the -t apple2
+    # diagnostic and a clean nonzero exit, never the g_getlocal assert
+    # abort (subprocess reports SIGABRT as rc = -6, so rc == 1 pins it).
+    big = OUT / "bigframe.c"
+    big.write_text("int sink;\nvoid f (void) { int big[200]; sink = big[199]; }\n")
+    rc, out = run([BIN / "cc65", "-t", "apple2gs", "-o", OUT / "bigframe.s", big])
+    lock("g_getlocal 65816: 200-int frame Errors with no SIGABRT",
+         rc == 1 and "Too many local variables" in out)
+    rc, out = run([BIN / "cc65", "-t", "apple2", "-o", OUT / "bigframe2.s", big])
+    lock("g_getlocal 65816: same diagnosis as -t apple2",
+         rc == 1 and "Too many local variables" in out)
+
 
 def preamble_ok(text):
     head = text.split(".proc", 1)[0]

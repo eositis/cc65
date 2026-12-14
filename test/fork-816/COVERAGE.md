@@ -121,6 +121,8 @@ Item 2.6 adds `cputc/cputs/gotoxy/clrscr/memcpy/memset/strlen/strcmp` and the `i
 | g_enter/g_leave: frameless function is RTS only | locked |
 | g_enter/g_leave: locals dropped before RTS | locked |
 | g_getimmed: 0x12345678 -> lda #$5678 + ldx #$1234 unmasked | locked |
+| g_getlocal 65816: 200-int frame Errors with no SIGABRT | locked |
+| g_getlocal 65816: same diagnosis as -t apple2 | locked |
 | g_initauto apple2gs: ascending Y above 128 with a cpy limit | locked |
 | g_initauto apple2gs: tsc staged into $00EA, descending Y below 128 | locked |
 | g_initauto ucgs odd tail: X never crosses UCGS_CharLd | locked |
