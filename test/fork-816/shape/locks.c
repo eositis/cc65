@@ -115,3 +115,21 @@ void f_libsurface (void)
     speed_slow ();
 }
 #endif
+
+/* remediation 2.4: struct assignment copies through memcpy, which takes
+   the two object addresses on the stack; every slot is exactly as wide
+   as sizeofarg reports - two bytes on the classic word stack, four on
+   ucgs' widened slots - so the ArgSize handed to g_call must count the
+   pushes, never a fixed literal: the old literal 4 was one slot short
+   per ucgs argument (the frame bookkeeping fell off with a StackPtr
+   ICE) and apple2gs' caller cleanup lands only because PLY pops 16-bit
+   pairs.  f_frame_odd_big locks the matching reserve/drop pair for an
+   odd frame above 16: apple2gs reserves with a one-byte phb pad plus
+   nine pha, the epilogue releases with phb plus ten 16-bit ply; the
+   pre-fix rounding reserved a tenth pha and left rts one byte off.
+   ucgs stays in SSP arithmetic for the same frame. */
+struct SS { char a; char b[8]; };
+struct SS gs1, gs2;
+
+void f_strassign (void)     { gs1 = gs2; }
+void f_frame_odd_big (void) { char pad[19]; pad[0] = 1; i_sink = pad[18]; }

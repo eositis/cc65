@@ -140,8 +140,17 @@ void Assignment (ExprDesc* Expr)
                 /* Load the size of the struct into the primary */
                 g_getimmed (CFIntVal () | CF_UNSIGNED | CF_CONST, CheckedSizeOf (ltype), 0);
 
-                /* Call the memcpy function */
-                g_call (CF_FIXARGC, Func_memcpy, 4);
+                /* Call the memcpy function.  The size travels in the
+                ** primary, so the parameter size counts only the two
+                ** pushed addresses.  Each push emitted one slot at the
+                ** target's argument width: sizeofarg says two on the
+                ** classic word stack (apple2gs included, which is why
+                ** the old literal 4 worked there) and four on the
+                ** widened ucgs slots, where the literal left
+                ** StackPtr four bytes low after every struct
+                ** assignment.
+                */
+                g_call (CF_FIXARGC, Func_memcpy, 2 * sizeofarg (CFIntVal ()));
             }
 
         } else {

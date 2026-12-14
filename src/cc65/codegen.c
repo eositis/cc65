@@ -5913,10 +5913,21 @@ void g_space (int Space)
         } else if (Space > 16) {
             /* Create the space by pushing copies of the primary. Like the
             ** 6502 addysp path the contents are undefined; pha disturbs
-            ** neither the primary, the index registers nor the flags, and
-            ** the odd byte is padded the same way the small case does.
+            ** neither the primary, the index registers nor the flags. An
+            ** odd size must reserve exactly Space bytes, so the odd byte
+            ** is padded the same way the small case and g_drop do: one
+            ** phb pushes the single pad byte. Rounding up with a second
+            ** pha instead (the old (Space + 1) / 2) reserved one byte more
+            ** than the frame bookkeeping accounted for, so the epilogue's
+            ** drop came out one byte short and rts pulled a misaligned
+            ** return address for every odd frame above 16 bytes.
             */
-            unsigned Count = (Space + 1) / 2;
+            if (Space % 2 == 1) {
+                AddCodeLine("phb");
+                Space -= 1;
+            }
+
+            unsigned Count = Space / 2;
             while (Count--) {
                 AddCodeLine ("pha");
             }

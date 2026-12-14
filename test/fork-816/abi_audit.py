@@ -549,6 +549,44 @@ def check_locks():
              and "sta $E8" not in tgt and "tsc" not in tgt
              and not any(l.startswith("ldx #") for l in tgt))
 
+    # Remediation 2.4: the memcpy that implements a struct assignment takes
+    # the two addresses as stack args, so g_call's ArgSize must be exactly
+    # what the pushes put there - the per-slot width, times two - and the
+    # caller cleanup that size generates must pop exactly that.  apple2gs:
+    # two pha in, two PLY out around the jsr; ucgs: two 4-byte slot pushes
+    # (each a SSP decrement plus a __stcell pair), cleaned by adc #$0008.
+    sa = body("_f_strassign")
+    j = next((i for i, l in enumerate(sa) if l.startswith("jsr _memcpy")), None)
+    if j is None:
+        fail("lock subject _f_strassign emitted no jsr _memcpy")
+        lock("f_strassign apple2gs: two 2-byte pushes, size in A, two-ply cleanup", False)
+    else:
+        lock("f_strassign apple2gs: two 2-byte pushes, size in A, two-ply cleanup",
+             sa.count("pha") == 2 and sa.count("ply") == 2
+             and sa[:j].count("pha") == 2 and sa[j + 1:].count("ply") == 2
+             and "lda #$0009" in sa[:j])
+    usa = ubody("_f_strassign")
+    uj = next((i for i, l in enumerate(usa) if l.startswith("jsr _memcpy")), None)
+    if uj is None:
+        fail("ucgs lock subject _f_strassign emitted no jsr _memcpy")
+        lock("f_strassign ucgs: two 4-byte slot pushes, cleanup adc #$0008", False)
+    else:
+        lock("f_strassign ucgs: two 4-byte slot pushes, cleanup adc #$0008",
+             usa[:uj].count("sbc #$0004") == 2 and usa[:uj].count("jsr __stcell") == 4
+             and any(l == "adc #$0008" for l in usa[uj + 1:]))
+    # g_space create vs g_drop for an odd frame above 16 (char pad[19]):
+    # the one-byte phb pad must bracket the pha pairs so the reserve is
+    # exactly 19, matching the epilogue's phb plus ten 16-bit ply.
+    fo = body("_f_frame_odd_big")
+    phb_i = [i for i, l in enumerate(fo) if l == "phb"]
+    lock("g_space apple2gs: odd frame >16 reserves phb pad plus pha pairs",
+         len(phb_i) == 2 and phb_i[0] < fo.index("pha") and fo.count("pha") == 9
+         and fo.count("ply") == 10)
+    ufo = ubody("_f_frame_odd_big")
+    lock("g_space ucgs: odd frame >16 stays in SSP arithmetic, no phb/pha",
+         any(l == "sbc #$0013" for l in ufo) and any(l == "adc #$0013" for l in ufo)
+         and not any(l in ("phb", "pha") for l in ufo) and "phb" not in ufo)
+
     # Remediation 2.7: an over-window frame must produce the -t apple2
     # diagnostic and a clean nonzero exit, never the g_getlocal assert
     # abort (subprocess reports SIGABRT as rc = -6, so rc == 1 pins it).
@@ -794,6 +832,7 @@ SHAPE_COVERS = {
     "g_call": "stackargs.c, locks.c",
     "g_push": "stackargs.c, locks.c",
     "g_drop": "stackargs.c, locks.c",
+    "g_space": "locks.c",
     "g_enter": "locks.c",
     "g_leave": "locks.c",
     "g_return": "locks.c",

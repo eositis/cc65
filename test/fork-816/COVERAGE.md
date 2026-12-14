@@ -57,7 +57,7 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `g_callind` | yes | yes | callind.c | ptr.c, fp1.c |
 | `g_lateadjustSP` | yes | - | gap | ptr.c, stkwrap.c |
 | `g_drop` | yes | yes | stackargs.c, locks.c | ptr.c, stkwrap.c |
-| `g_space` | yes | yes | gap | gap |
+| `g_space` | yes | yes | locks.c | gap |
 | `g_cstackcheck` | yes | - | gap | gap |
 | `g_stackcheck` | yes | - | gap | gap |
 | `g_add` | yes | yes | gap | arith.c, rt.c |
@@ -128,6 +128,8 @@ Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/clrscr`, the
 | char local: byte slot pushed and read back zero-extended | locked |
 | f_libsurface dispatches all ten members (apple2gs) | locked |
 | f_libsurface dispatches all ten members (ucgs) | locked |
+| f_strassign apple2gs: two 2-byte pushes, size in A, two-ply cleanup | locked |
+| f_strassign ucgs: two 4-byte slot pushes, cleanup adc #$0008 | locked |
 | g_add CF_INT: 16-bit adc, unmasked result | locked |
 | g_and CF_INT: and sequence has no sec | locked |
 | g_call: exactly one jsr, no leftover staging helper | locked |
@@ -147,6 +149,8 @@ Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/clrscr`, the
 | g_or CF_INT: or sequence has no clc | locked |
 | g_preamble emits .A16/.I16 before any code | locked |
 | g_push/g_drop: two int args, single jsr _g_pair | locked |
+| g_space apple2gs: odd frame >16 reserves phb pad plus pha pairs | locked |
+| g_space ucgs: odd frame >16 stays in SSP arithmetic, no phb/pha | locked |
 | g_sub CF_INT: 16-bit sbc, unmasked result | locked |
 | g_switch cascade: cmp #$00xx then bne/jmp | locked |
 | g_switch depth 2: whole-int cmp cascade, negatives sign-extended, A only | locked |
