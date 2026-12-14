@@ -65,3 +65,22 @@ void f_push2 (void)        { i_sink = g_pair (vi, vi); }
 /* char local slot: g_getlocal/g_putlocal char is sign-extended in a
    16-bit stack slot (the sep/rep dance brackets the 8-bit store) */
 void f_charslot (void)   { char c = (char) vi; i_sink = c; }
+
+/* g_initauto (remediation 2.3): a compound initializer for a local is
+   copied from the static template into the frame. f_initauto is six
+   bytes (three ints on apple2gs, twelve on ucgs' 32-bit int), which on
+   apple2gs is below the 128 line so it takes the descending Y shape
+   through the $00EA staging slot; ucgs walks $E8 as the template
+   through the cell op. f_initauto3 is three bytes, so ucgs shows the
+   CopyPair plus the parity-spliced odd tail, and f_initauto_big is
+   200 bytes, above the line, so apple2gs switches to the ascending Y
+   shape with a cpy limit. */
+void f_initauto (void)   { int loc[3] = {1, 2, 3}; i_sink = loc[1]; }
+void f_initauto3 (void)  { char loc[3] = {1, 2, 3}; i_sink = loc[2]; }
+void f_initauto_big (void) { char buf[200] = "x"; i_sink = buf[3]; }
+
+/* g_initstatic (remediation 2.3): every front end - the 6502 reference
+   included - images an initialized static local directly, so the body
+   must carry no copy loop; the g_initstatic 65816 arms are on standby
+   until a front end starts calling them. */
+void f_initstatic (void) { static int sloc[2] = {7, 8}; i_sink = sloc[1]; }

@@ -1408,6 +1408,107 @@ static void UCGS_CharLd (unsigned Flags)
 }
 
 
+static void UCGS_CopyPair (const char* DestBank)
+/* Copy one 16-bit pair from the template walk into the destination walk
+** for g_initauto/g_initstatic (remediation 2.3). $E8 holds the template
+** walk low word (statics resolve in bank $0002, UCGS_AdrBank) and X the
+** destination walk low word; the address is staged into the cell and
+** the pair travels through __ldcell/__stcell parked in $F0 between the
+** two, which the copy loops own outright while they run (same parking
+** precedent as UCGS_AddSSP). Both walks then advance by two. Callers
+** keep the walks in lockstep; an odd frame base still copies exact
+** bytes because the 16-bit cell access is an absolute-long data access
+** on the 65816, which touches consecutive addresses across a page just
+** like two byte stores would.
+*/
+{
+    AddCodeLine ("lda $E8");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda #$0002");
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("txa");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda %s", DestBank);
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("lda $F0");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("inx");
+    AddCodeLine ("inx");
+    AddCodeLine ("lda $E8");
+    AddCodeLine ("clc");
+    AddCodeLine ("adc #$0002");
+    AddCodeLine ("sta $E8");
+}
+
+
+
+static void UCGS_CopyLastByte (const char* DestBank, unsigned LEven,
+                               const char* DestBase, unsigned WordOffs)
+/* Copy the trailing odd byte of a g_initauto/g_initstatic object.
+** UCGS_CharLd extracts the template byte from the halfword at $E8
+** whatever its parity; the byte is parked in $F0. The destination
+** address can have any parity: an odd Size moves SSP to an odd frame
+** base for locals, and a static object sits wherever BSS places it.
+** Each branch aligns the destination down, reads the covering halfword
+** and clears only the object's own byte slot (AND #$00FF when the
+** object is the high byte, AND #$FF00 when it is the low byte) before
+** OR-ing the template byte in, shifted into the high half for an odd
+** destination. Clearing the slot - not assuming it reads zero - is
+** required because a frame slot holds whatever the previous call left
+** on the stack; the neighbouring byte still round-trips unchanged
+** through __stcell. The destination byte is DestBase+WordOffs rather
+** than the X walker: UCGS_CharLd closes with LDX #$0000 for the
+** extracted byte's sign half, so X cannot survive the extraction.
+*/
+{
+    unsigned I;
+    unsigned LDone = GetLocalLabel ();
+    AddCodeLine ("lda $E8");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda #$0002");
+    AddCodeLine ("sta $EC");
+    UCGS_CharLd (CF_UNSIGNED);
+    AddCodeLine ("sta $F0");
+    AddCodeLine ("lda %s", DestBase);
+    AddCodeLine ("clc");
+    AddCodeLine ("adc #$%04X", WordOffs);
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda %s", DestBank);
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$0001");
+    AddCodeLine ("beq %s", LocalLabelName (LEven));
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$FFFE");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda %s", DestBank);
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$00FF");
+    AddCodeLine ("sta $EE");
+    AddCodeLine ("lda $F0");
+    for (I = 0; I < 8; ++I) {
+        AddCodeLine ("asl a");
+    }
+    AddCodeLine ("ora $EE");
+    AddCodeLine ("jsr __stcell");
+    AddCodeLine ("jmp %s", LocalLabelName (LDone));
+    g_defcodelabel (LEven);
+    AddCodeLine ("lda $EA");
+    AddCodeLine ("and #$FFFE");
+    AddCodeLine ("sta $EA");
+    AddCodeLine ("lda %s", DestBank);
+    AddCodeLine ("sta $EC");
+    AddCodeLine ("jsr __ldcell");
+    AddCodeLine ("and #$FF00");
+    AddCodeLine ("ora $F0");
+    AddCodeLine ("jsr __stcell");
+    g_defcodelabel (LDone);
+}
+
+
 /* Comparison codes for UCGS_Compare. */
 #define UCGS_CMP_EQ     0
 #define UCGS_CMP_NE     1
@@ -9429,12 +9530,70 @@ void g_initauto (unsigned Label, unsigned Size)
 /* Initialize a local variable at stack offset zero from static data */
 {
     if (CPU == CPU_65816) {
-        Internal("g_initauto not implemented for 65816");
+        /* Copy the initializer template into the frame with a byte loop
+        ** (remediation 2.3). On apple2gs the frame lives on the hardware
+        ** stack, so the return value of tsc is staged into the $00EA
+        ** staging slot and the two 6502 loop shapes are replayed with
+        ** the 16-bit Y; below 128 bytes the descending shape is kept.
+        ** On ucgs the frame hangs off the SSP cell: X walks the frame
+        ** from the $E4/$E6 base while $E8 walks the template, whole
+        ** pairs travel through the cell op - byte exact whatever the
+        ** frame base parity is, since an odd Size leaves SSP odd for
+        ** the next frame - and an odd final byte is spliced in without
+        ** the walker, whose X does not survive UCGS_CharLd.
+        ** CheckLocalOffs reports too large frames with Error in both
+        ** arms.
+        */
+        unsigned CodeLabel = GetLocalLabel ();
+
+        CheckLocalOffs (Size);
+        if (Target != TGT_UCGS) {
+            AddCodeLine ("tsc");
+            AddCodeLine ("sta $00EA");
+            if (Size <= 128) {
+                AddCodeLine ("ldy #$%02X", Size - 1);
+                g_defcodelabel (CodeLabel);
+                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, Label, 0));
+                AddCodeLine ("sta ($00EA),y");
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (CodeLabel));
+            } else {
+                AddCodeLine ("ldy #$0000");
+                g_defcodelabel (CodeLabel);
+                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, Label, 0));
+                AddCodeLine ("sta ($00EA),y");
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Size);
+                AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+            }
+        } else {
+            AddCodeLine ("lda #%s", GetLabelName (CF_STATIC, Label, 0));
+            AddCodeLine ("sta $E8");
+            AddCodeLine ("lda $E4");
+            AddCodeLine ("tax");
+            if ((Size & 0x02U) != 0) {
+                UCGS_CopyPair ("$E6");
+            }
+            if ((Size & 0xFCU) != 0) {
+                AddCodeLine ("ldy #$0000");
+                g_defcodelabel (CodeLabel);
+                UCGS_CopyPair ("$E6");
+                UCGS_CopyPair ("$E6");
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Size / 4);
+                AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+            }
+            if ((Size & 0x01U) != 0) {
+                UCGS_CopyLastByte ("$E6", GetLocalLabel (), "$E4", Size - 1);
+            }
+        }
+        return;
     }
 
     unsigned CodeLabel = GetLocalLabel ();
 
     CheckLocalOffs (Size);
+
     if (Size <= 128) {
         AddCodeLine ("ldy #$%02X", Size-1);
         g_defcodelabel (CodeLabel);
@@ -9459,7 +9618,61 @@ void g_initstatic (unsigned InitLabel, unsigned VarLabel, unsigned Size)
 /* Initialize a static local variable from static initialization data */
 {
     if (CPU == CPU_65816) {
-        Internal("g_initstatic not implemented for 65816");
+        /* The g_initauto loops with an absolute destination (remediation
+        ** 2.3). Statics resolve in bank $0002 on ucgs (UCGS_AdrBank),
+        ** so X walks the object while $E8 walks the template and the
+        ** pair travels through the cell op; an odd byte splices at
+        ** whatever parity the object address has. The memcpy() shape
+        ** below needs a library the 65816 targets do not have yet, but
+        ** the loops cover every size, so it stays out of reach here.
+        */
+        unsigned CodeLabel = GetLocalLabel ();
+
+        if (Target != TGT_UCGS) {
+            if (Size <= 128) {
+                AddCodeLine ("ldy #$%02X", Size - 1);
+                g_defcodelabel (CodeLabel);
+                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, InitLabel, 0));
+                AddCodeLine ("sta %s,y", GetLabelName (CF_STATIC, VarLabel, 0));
+                AddCodeLine ("dey");
+                AddCodeLine ("bpl %s", LocalLabelName (CodeLabel));
+            } else {
+                AddCodeLine ("ldy #$0000");
+                g_defcodelabel (CodeLabel);
+                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, InitLabel, 0));
+                AddCodeLine ("sta %s,y", GetLabelName (CF_STATIC, VarLabel, 0));
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Size);
+                AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+            }
+        } else {
+            char BaseBuf [256];
+            /* Capture the object base before any later GetLabelName ()
+            ** reuses its static buffer; the tail byte is computed from
+            ** this immediate because X cannot cross UCGS_CharLd. */
+            xsprintf (BaseBuf, sizeof (BaseBuf), "#%s",
+                      GetLabelName (CF_STATIC, VarLabel, 0));
+            AddCodeLine ("lda #%s", GetLabelName (CF_STATIC, InitLabel, 0));
+            AddCodeLine ("sta $E8");
+            AddCodeLine ("ldx #%s", GetLabelName (CF_STATIC, VarLabel, 0));
+            if ((Size & 0x02U) != 0) {
+                UCGS_CopyPair ("#$0002");
+            }
+            if ((Size & 0xFCU) != 0) {
+                AddCodeLine ("ldy #$0000");
+                g_defcodelabel (CodeLabel);
+                UCGS_CopyPair ("#$0002");
+                UCGS_CopyPair ("#$0002");
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Size / 4);
+                AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+            }
+            if ((Size & 0x01U) != 0) {
+                UCGS_CopyLastByte ("#$0002", GetLocalLabel (), BaseBuf,
+                                   Size - 1);
+            }
+        }
+        return;
     }
 
     if (Size <= 128) {
