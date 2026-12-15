@@ -56,12 +56,10 @@ TARGETS = ("apple2gs", "ucgs")
 # Targets this fork adds; doc parity is judged on these.
 FORK_TARGETS = ("apple2gs", "ucgs")
 
-# Frozen doc-parity gap table (see docs/cc65-65816-remediation.md).  The
-# six entries frozen for item 3.2 were deleted when the SGML pages
-# landed.  Same discipline as EXPECTED in uC-GS harness/ucgs_corpus_gate
-# .py: the table is shrink-only and a key whose gap has closed (or a gap
-# that closes while its key is listed) is a finding.
-# Key shape: "<file>:<kind>:<token>".
+# Frozen until item 3.2 (docs/cc65-65816-remediation.md) lands the SGML
+# pages.  Same discipline as EXPECTED in uC-GS harness/ucgs_corpus_gate.py:
+# an entry that starts passing is a finding, so the table only shrinks
+# deliberately.  Key shape: "<file>:<kind>:<token>".
 KNOWN_DOC_GAPS = {}
 
 MNEMONICS = frozenset("""
@@ -503,15 +501,30 @@ def check_locks():
     lock("char local: byte slot pushed and read back zero-extended",
          "pha" in cs and "lda $01,s" in cs and "and #$00FF" in cs)
     ia = body("_f_initauto")
-    lock("g_initauto apple2gs: tsc staged into $00EA, descending Y below 128",
-         "tsc" in ia and "sta $00EA" in ia and "ldy #$05" in ia
-         and "sta ($00EA),y" in ia and "dey" in ia
-         and any(l.startswith("bpl") for l in ia))
+    lock("g_initauto apple2gs: SP+1 staged into $00EA, ascending stride-2 pair walk",
+         "tsc" in ia and "ina" in ia and "sta $00EA" in ia
+         and "ldy #$0000" in ia and "sta ($00EA),y" in ia
+         and ia.count("iny") == 2 and "cpy #$0006" in ia
+         and any(l.startswith("bne") for l in ia)
+         and "ldy #$05" not in ia and not any(l.startswith("bpl") for l in ia))
     ib = body("_f_initauto_big")
-    lock("g_initauto apple2gs: ascending Y above 128 with a cpy limit",
-         "tsc" in ib and "sta $00EA" in ib and "ldy #$0000" in ib
-         and "sta ($00EA),y" in ib and "iny" in ib and "cpy #$00C8" in ib
-         and any(l.startswith("bne") for l in ib))
+    lock("g_initauto apple2gs: same pair walk above 128, the cpy limit only caps it",
+         "tsc" in ib and "ina" in ib and "sta $00EA" in ib
+         and "ldy #$0000" in ib and "sta ($00EA),y" in ib
+         and ib.count("iny") == 2 and "cpy #$00C8" in ib
+         and any(l.startswith("bne") for l in ib)
+         and "dey" not in ib)
+    i3a = body("_f_initauto3")
+    lock("g_initauto apple2gs odd tail: walk stops at Size-1, last byte re-stored at Y-1",
+         "cpy #$0002" in i3a and "dey" in i3a
+         and any(re.match(r"lda \w+\+1$", l) for l in i3a)
+         and i3a.count("sta ($00EA),y") == 2)
+    i1 = body("_f_initauto_one")
+    lock("g_initauto apple2gs Size 1: byte splice bracketed by sep and rep, no pair loop",
+         "sep #$20" in i1 and "rep #$20" in i1 and "sta ($00EA),y" in i1
+         and i1.index("sep #$20") < i1.index("sta ($00EA),y")
+         < i1.index("rep #$20")
+         and not any(l.startswith("bne") for l in i1))
     ub = proc_bodies(utext or "")
 
     def ubody(fn):
@@ -534,6 +547,19 @@ def check_locks():
     lock("g_initauto ucgs odd tail: X never crosses UCGS_CharLd",
          "jsr __ldcell" in i3 and i3.count("txa") == 1
          and i3.index("txa") > i3.index("jsr __ldcell"))
+    # UCGS_CharSt merges into the halfword it read: even parity ORs the
+    # primary straight in, odd shifts it into the upper lane. A signed
+    # char arrives sign-extended (remediation 1.3 wrote $FF over the
+    # neighbour), so the mask must sit directly before the parity test
+    # that opens the merge - by adjacency, not a body scan, because
+    # UCGS_CharLd uses the same lane idioms while loading.
+    ic = ubody("_f_charst")
+    kc = max((n for n, l in enumerate(ic) if l == "and #$0001"), default=-1)
+    lock("g_putlocal CF_CHAR ucgs: mask sits directly before the lane merge",
+         kc > 3 and ic[kc-4:kc-1] == ["lda $EE", "and #$00FF", "sta $EE"]
+         and "jsr __ldcell" in ic and "jsr __stcell" in ic
+         and "and #$FF00" in ic and ic[ic.index("and #$FF00") + 1] == "ora $EE"
+         and "asl a" in ic and "sta $F6" in ic and "ora $F6" in ic)
     for name, tgt in (("apple2gs", body("_f_initstatic")),
                       ("ucgs", ubody("_f_initstatic"))):
         # The arm's copy-loop signatures are the $E8 template seed and
@@ -845,8 +871,6 @@ SHAPE_COVERS = {
     "g_putind": "locks.c",
     "g_initauto": "locks.c",
     "g_initstatic": "locks.c (image alias parity)",
-    "g_bbs": "gap (1.3: `bc3.c` blocked by 2.2)",
-    "g_bbc": "gap (1.3: `bc3.c` blocked by 2.2)",
     "g_neg": "gap (1.3: `m32.c`)",
     "g_not": "gap (1.3: `zero.c`)",
     "g_complement": "gap (1.3: `zero.c`)",
@@ -866,8 +890,8 @@ RUNTIME_COVERS = {
     "g_add": "arith.c, rt.c",
     "g_sub": "arith.c, rt.c",
     "g_mul": "mul.c (frozen), arith.c",
-    "g_div": "div.c, u2.c",
-    "g_mod": "div.c, u2.c",
+    "g_div": "div.c, u2.c, divedge.c",
+    "g_mod": "div.c, u2.c, divedge.c",
     "g_and": "b5.c, bs.c, bs2.c, bs3.c",
     "g_or": "bs.c, bs2.c, bs3.c",
     "g_xor": "bs.c, bs2.c, bs3.c",
@@ -906,9 +930,8 @@ RUNTIME_COVERS = {
     "g_subeqind": "peq.c (frozen)",
     "g_getind": "adr.c, peq.c (frozen)",
     "g_putind": "adr.c, peq.c (frozen)",
-    "g_initauto": "gap (1.3 `initarr.c`, `initstr.c`; the 2.3 scratch probe "
-                  "PASSes every size tier on GSSquared, promoted into the "
-                  "corpus with 1.4)",
+    "g_initauto": "initarr.c, initstr.c (the 2.3 scratch probe's size-tier "
+                  "coverage, shipped here)",
     "g_initstatic": "gap (arm is on standby: every front end images an "
                     "initialized static local, so nothing calls the emitter)",
     "g_leasp": "adr.c",
@@ -920,9 +943,7 @@ RUNTIME_COVERS = {
     "g_tosint": "g12.c, longif.c",
     "g_toslong": "g12.c, longif.c",
     "g_regchar": "mc.c (frozen)",
-    "g_switch": "gap (1.3 sw2.c, sw2l.c, sw2c.c)",
-    "g_bbs": "gap (1.3)",
-    "g_bbc": "gap (1.3)",
+    "g_switch": "sw2.c, sw2l.c, sw2c.c",
 }
 
 INTERNAL_HELPERS = {

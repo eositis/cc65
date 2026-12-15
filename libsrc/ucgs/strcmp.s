@@ -27,7 +27,14 @@ _strcmp:
         stx     $DA                     ; ...bank from X7..0
         ldy     #$0000
         lda     [$E4],y
-        sta     $DD                     ; a cell word (slot at [SSP])
+        sta     $DD                     ; a cell word low (slot at [SSP])
+        ldy     #$0001
+        lda     [$E4],y
+        sta     $DE                     ; a cell word high: the walk is
+                                        ; in .a8 here, so the byte store
+                                        ; above touches $DD only and the
+                                        ; high byte would stay DP garbage
+                                        ; with one load
         ldy     #$0002
         lda     [$E4],y
         sta     $DF                     ; a bank

@@ -64,8 +64,8 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `g_sub` | yes | yes | gap | arith.c, rt.c |
 | `g_rsub` | yes | - | gap | gap |
 | `g_mul` | yes | yes | helpers.c | mul.c (frozen), arith.c |
-| `g_div` | yes | yes | helpers.c | div.c, u2.c |
-| `g_mod` | yes | yes | helpers.c | div.c, u2.c |
+| `g_div` | yes | yes | helpers.c | div.c, u2.c, divedge.c |
+| `g_mod` | yes | yes | helpers.c | div.c, u2.c, divedge.c |
 | `g_or` | yes | yes | locks.c | bs.c, bs2.c, bs3.c |
 | `g_xor` | yes | yes | longword.c | bs.c, bs2.c, bs3.c |
 | `g_and` | yes | yes | locks.c | b5.c, bs.c, bs2.c, bs3.c |
@@ -83,9 +83,9 @@ Rows are every function containing a fork branch (duplicate helper names carry a
 | `g_gt` | yes | yes | gap | cmp.c (frozen), g4.c (frozen) |
 | `g_ge` | yes | yes | gap | cmp.c (frozen), g4.c (frozen) |
 | `g_initregister` | yes | - | gap | gap |
-| `g_initauto` | yes | yes | locks.c | gap (1.3 `initarr.c`, `initstr.c`; the 2.3 scratch probe PASSes every size tier on GSSquared, promoted into the corpus with 1.4) |
+| `g_initauto` | yes | yes | locks.c | initarr.c, initstr.c (the 2.3 scratch probe's size-tier coverage, shipped here) |
 | `g_initstatic` | yes | yes | locks.c (image alias parity) | gap (arm is on standby: every front end images an initialized static local, so nothing calls the emitter) |
-| `g_switch` | yes | - | locks.c | gap (1.3 sw2.c, sw2l.c, sw2c.c) |
+| `g_switch` | yes | - | locks.c | sw2.c, sw2l.c, sw2c.c |
 
 ## Library surface (`cc65-iigs.md:42-47`)
 
@@ -138,8 +138,10 @@ Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/clrscr`, the
 | g_getimmed: 0x12345678 -> lda #$5678 + ldx #$1234 unmasked | locked |
 | g_getlocal 65816: 200-int frame Errors with no SIGABRT | locked |
 | g_getlocal 65816: same diagnosis as -t apple2 | locked |
-| g_initauto apple2gs: ascending Y above 128 with a cpy limit | locked |
-| g_initauto apple2gs: tsc staged into $00EA, descending Y below 128 | locked |
+| g_initauto apple2gs Size 1: byte splice bracketed by sep and rep, no pair loop | locked |
+| g_initauto apple2gs odd tail: walk stops at Size-1, last byte re-stored at Y-1 | locked |
+| g_initauto apple2gs: SP+1 staged into $00EA, ascending stride-2 pair walk | locked |
+| g_initauto apple2gs: same pair walk above 128, the cpy limit only caps it | locked |
 | g_initauto ucgs odd tail: X never crosses UCGS_CharLd | locked |
 | g_initauto ucgs odd tail: parity splice at $E4+Size-1, both parities | locked |
 | g_initauto ucgs: no hardware stack operands, no tsc | locked |
@@ -149,6 +151,7 @@ Item 2.6 landed the surface: console.s supplies `cputc/cputs/gotoxy/clrscr`, the
 | g_or CF_INT: or sequence has no clc | locked |
 | g_preamble emits .A16/.I16 before any code | locked |
 | g_push/g_drop: two int args, single jsr _g_pair | locked |
+| g_putlocal CF_CHAR ucgs: mask sits directly before the lane merge | locked |
 | g_space apple2gs: odd frame >16 reserves phb pad plus pha pairs | locked |
 | g_space ucgs: odd frame >16 stays in SSP arithmetic, no phb/pha | locked |
 | g_sub CF_INT: 16-bit sbc, unmasked result | locked |

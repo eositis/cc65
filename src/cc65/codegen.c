@@ -1712,6 +1712,16 @@ static void UCGS_CharSt (void)
     unsigned LOdd = GetLocalLabel ();
     unsigned LEnd = GetLocalLabel ();
 
+    /* The value travels in the full-width primary, so a signed char
+    ** carries its extension in the upper byte of $EE ($FFC7 for -57).
+    ** The even merge ORs $EE straight into the halfword and the odd
+    ** one shifts it left eight, so mask the value down to its byte
+    ** first: otherwise the extension lands in the neighbouring byte
+    ** the merge is about to preserve.
+    */
+    AddCodeLine ("lda $EE");
+    AddCodeLine ("and #$00FF");
+    AddCodeLine ("sta $EE");
     AddCodeLine ("lda $EA");
     AddCodeLine ("and #$0001");
     AddCodeLine ("bne %s", LocalLabelName (LOdd));
@@ -2570,14 +2580,27 @@ void g_putlocal (unsigned Flags, int Offs, long Val)
 
         case CF_CHAR:
             if (Target == TGT_UCGS) {
-                /* 2 byte slot, zero extended byte; the load side extends
-                ** signed chars when the context demands it.
+                /* A char is a one-byte object: $87 stores a full
+                ** halfword, so a raw StA of the zero-extended value
+                ** would overwrite the neighbouring half of the covering
+                ** aligned halfword with zero — array elements share the
+                ** word. Park the zero-extended byte and merge it into
+                ** its own lane with UCGS_CharSt, the same contract as
+                ** the g_putind CF_CHAR arm. Reload A with the clean
+                ** byte afterwards: CharSt leaves the merged halfword
+                ** in A and retargets the cell on the odd path, while
+                ** g_test tails rely on the low half surviving here. The
+                ** load side extends signed chars when the context
+                ** demands it.
                 */
                 if (Flags & CF_CONST) {
                     AddCodeLine ("lda #$%04X", (unsigned) (Val & 0xFF));
                 }
                 AddCodeLine ("and #$00FF");
-                UCGS_StA (Offs);
+                AddCodeLine ("sta $EE");
+                UCGS_Stage (Offs);
+                UCGS_CharSt ();
+                AddCodeLine ("lda $EE");
                 break;
             }
             if (CPU == CPU_65816) {
@@ -9559,11 +9582,22 @@ void g_initauto (unsigned Label, unsigned Size)
 /* Initialize a local variable at stack offset zero from static data */
 {
     if (CPU == CPU_65816) {
-        /* Copy the initializer template into the frame with a byte loop
-        ** (remediation 2.3). On apple2gs the frame lives on the hardware
-        ** stack, so the return value of tsc is staged into the $00EA
-        ** staging slot and the two 6502 loop shapes are replayed with
-        ** the 16-bit Y; below 128 bytes the descending shape is kept.
+        /* Copy the initializer template into the frame (remediation
+        ** 2.3, loop shape re-taken by remediation 1.3). On apple2gs
+        ** the frame lives on the hardware stack: the GSSquared core
+        ** writes every implicit push (PHB/PEA/JSR/PHA) to the two
+        ** bytes above SP and stack-relative loads read from SP+d, so
+        ** the slot a Size-byte auto was pushed into spans
+        ** [SP+1 .. SP+Size].  SP+1 (not SP!) is staged into the $00EA
+        ** cell; the template then walks in 16-bit pair stores at
+        ** stride 2, which is byte exact without any mode switch and
+        ** keeps every read inside [template .. template+Size-1] and
+        ** every write inside the slot.  Odd addresses are legal for
+        ** M16 accesses on this core (the old loop already used them).
+        ** The two 6502 loop shapes ported verbatim from the 6502 arm
+        ** copied overlapping M16 pairs at byte stride: they skewed
+        ** the frame one byte low and wrote one template byte past the
+        ** slot top - into the next frame slot or the return address.
         ** On ucgs the frame hangs off the SSP cell: X walks the frame
         ** from the $E4/$E6 base while $E8 walks the template, whole
         ** pairs travel through the cell op - byte exact whatever the
@@ -9577,23 +9611,42 @@ void g_initauto (unsigned Label, unsigned Size)
 
         CheckLocalOffs (Size);
         if (Target != TGT_UCGS) {
+            /* Pair walk (remediation 1.3): stage SP+1, then copy the
+            ** template in M16 pairs at stride 2.  The walk covers the
+            ** half-open pair range [0 .. Limit), so an even Size is
+            ** done by the loop and an odd one ends with a single
+            ** shifted pair store at offset Size-2 whose low byte
+            ** rewrites the template byte already sitting there.  No
+            ** load reads past template+Size-1 and no store leaves
+            ** [SP+1 .. SP+Size].  A one-byte object takes a byte
+            ** store under sep #$20 (proved on this core by the 2.1
+            ** closure); its pair store would reach below the slot.
+            */
+            unsigned Limit = (Size & 0x01U) ? Size - 1 : Size;
             AddCodeLine ("tsc");
+            AddCodeLine ("ina");
             AddCodeLine ("sta $00EA");
-            if (Size <= 128) {
-                AddCodeLine ("ldy #$%02X", Size - 1);
-                g_defcodelabel (CodeLabel);
-                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, Label, 0));
+            AddCodeLine ("ldy #$0000");
+            if (Size == 1) {
+                AddCodeLine ("sep #$20");
+                AddCodeLine ("lda %s", GetLabelName (CF_STATIC, Label, 0));
                 AddCodeLine ("sta ($00EA),y");
-                AddCodeLine ("dey");
-                AddCodeLine ("bpl %s", LocalLabelName (CodeLabel));
+                AddCodeLine ("rep #$20");
             } else {
-                AddCodeLine ("ldy #$0000");
                 g_defcodelabel (CodeLabel);
                 AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, Label, 0));
                 AddCodeLine ("sta ($00EA),y");
                 AddCodeLine ("iny");
-                AddCodeLine ("cpy #$%04X", Size);
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Limit);
                 AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+                if ((Size & 0x01U) != 0) {
+                    AddCodeLine ("dey");
+                    AddCodeLine ("lda %s+%u",
+                                 GetLabelName (CF_STATIC, Label, 0),
+                                 Size - 2);
+                    AddCodeLine ("sta ($00EA),y");
+                }
             }
         } else {
             AddCodeLine ("lda #%s", GetLabelName (CF_STATIC, Label, 0));
@@ -9658,21 +9711,35 @@ void g_initstatic (unsigned InitLabel, unsigned VarLabel, unsigned Size)
         unsigned CodeLabel = GetLocalLabel ();
 
         if (Target != TGT_UCGS) {
-            if (Size <= 128) {
-                AddCodeLine ("ldy #$%02X", Size - 1);
-                g_defcodelabel (CodeLabel);
-                AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, InitLabel, 0));
+            /* Pair walk mirroring g_initauto (remediation 1.3): M16
+            ** pairs at stride 2 cover [VarLabel .. VarLabel+Size-1]
+            ** exactly.  The old byte-stride loop wrote one stray
+            ** template byte at VarLabel+Size, into the next DATA
+            ** object.  Odd sizes end with the idempotent shifted pair
+            ** at offset Size-2; Size 1 takes the sep #$20 byte store.
+            */
+            unsigned Limit = (Size & 0x01U) ? Size - 1 : Size;
+            AddCodeLine ("ldy #$0000");
+            if (Size == 1) {
+                AddCodeLine ("sep #$20");
+                AddCodeLine ("lda %s", GetLabelName (CF_STATIC, InitLabel, 0));
                 AddCodeLine ("sta %s,y", GetLabelName (CF_STATIC, VarLabel, 0));
-                AddCodeLine ("dey");
-                AddCodeLine ("bpl %s", LocalLabelName (CodeLabel));
+                AddCodeLine ("rep #$20");
             } else {
-                AddCodeLine ("ldy #$0000");
                 g_defcodelabel (CodeLabel);
                 AddCodeLine ("lda %s,y", GetLabelName (CF_STATIC, InitLabel, 0));
                 AddCodeLine ("sta %s,y", GetLabelName (CF_STATIC, VarLabel, 0));
                 AddCodeLine ("iny");
-                AddCodeLine ("cpy #$%04X", Size);
+                AddCodeLine ("iny");
+                AddCodeLine ("cpy #$%04X", Limit);
                 AddCodeLine ("bne %s", LocalLabelName (CodeLabel));
+                if ((Size & 0x01U) != 0) {
+                    AddCodeLine ("dey");
+                    AddCodeLine ("lda %s+%u",
+                                 GetLabelName (CF_STATIC, InitLabel, 0),
+                                 Size - 2);
+                    AddCodeLine ("sta %s,y", GetLabelName (CF_STATIC, VarLabel, 0));
+                }
             }
         } else {
             char BaseBuf [256];

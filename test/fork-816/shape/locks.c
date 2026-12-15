@@ -66,17 +66,30 @@ void f_push2 (void)        { i_sink = g_pair (vi, vi); }
    16-bit stack slot (the sep/rep dance brackets the 8-bit store) */
 void f_charslot (void)   { char c = (char) vi; i_sink = c; }
 
-/* g_initauto (remediation 2.3): a compound initializer for a local is
-   copied from the static template into the frame. f_initauto is six
-   bytes (three ints on apple2gs, twelve on ucgs' 32-bit int), which on
-   apple2gs is below the 128 line so it takes the descending Y shape
-   through the $00EA staging slot; ucgs walks $E8 as the template
-   through the cell op. f_initauto3 is three bytes, so ucgs shows the
-   CopyPair plus the parity-spliced odd tail, and f_initauto_big is
-   200 bytes, above the line, so apple2gs switches to the ascending Y
-   shape with a cpy limit. */
+/* g_putlocal CF_CHAR on ucgs (remediation 1.3): a char object is one
+   byte, so the store merges the value into its own halfword lane
+   instead of writing a whole halfword. The cast carries sign
+   extension in the primary's upper byte, and an unmasked merge would
+   write that extension over the neighbouring byte - ucgs masks $EE
+   down to the value's low byte inside UCGS_CharSt before either the
+   even ora or the odd shift uses it. */
+void f_charst (void)     { char arr[4]; arr[1] = (char) vi; }
+
+/* g_initauto (remediation 2.3, pair walk in 1.3): a compound
+   initializer for a local is copied from the static template into the
+   frame. apple2gs stages SP+1 into $00EA (tsc/ina) and walks the
+   template as aligned byte pairs - ascending Y, stride 2, cpy limit -
+   whatever the size, so there is one shape below and above 128; an
+   odd Size re-stores the last template byte at Y-1, and Size 1 takes
+   the byte-only sep/rep splice. f_initauto is six bytes (three ints
+   on apple2gs, twelve on ucgs' 32-bit int), f_initauto3 is three so
+   apple2gs shows the odd tail and ucgs the parity-spliced CopyPair
+   tail, f_initauto_one is a single byte, and f_initauto_big is 200
+   bytes, above 128, so the cpy limit runs past $0080 with the shape
+   unchanged. ucgs walks $E8 as the template through the cell op. */
 void f_initauto (void)   { int loc[3] = {1, 2, 3}; i_sink = loc[1]; }
 void f_initauto3 (void)  { char loc[3] = {1, 2, 3}; i_sink = loc[2]; }
+void f_initauto_one (void) { char one[1] = {'q'}; i_sink = one[0]; }
 void f_initauto_big (void) { char buf[200] = "x"; i_sink = buf[3]; }
 
 /* g_initstatic (remediation 2.3): every front end - the 6502 reference
