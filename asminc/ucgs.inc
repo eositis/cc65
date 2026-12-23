@@ -64,6 +64,9 @@ UCGS_CHAROP_LO = $F6
 ;SLOT: name=UCGS_CHAROP_HI addr=$F8 size=2 owner=compiler gen=rw note=char-op merge pair, carry word above the low halfword (codegen.c:1359-1367)
 UCGS_CHAROP_HI = $F8
 
+;SLOT: name=UCGS_ADRBANK addr=$FC size=1 owner=system gen=rw note=runtime image-bank byte (patch 11): every address materializer (g_getimmed label arm, UCGS_StaticCell, UCGS_CopyPair/CopyLastByte walks, g_addaddr_static) loads it instead of emitting a literal bank, so one object image runs in any bank; fork crt0 seeds $02, uC-GS seeds the process image bank (crt0_proc) or the kernel mirror bank ($00). Generated code only reads it; the uC-GS syscall window stops at $FB so $FC stays clear of both windows. Outside the $C0-$EF audit coverage range by design
+UCGS_ADRBANK = $FC
+
 ; Cross-target divergence ledger: every byte $C0..$EF whose owner class
 ; (compiler vs runtime/system) differs between asminc/apple2gs.inc and
 ; asminc/ucgs.inc must appear here, or the audit names it as an

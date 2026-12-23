@@ -150,6 +150,13 @@ against it.
   Pads.
   <tag/&dollar;F6-$F9/
   Character-operation merge pair (compiler emitted).
+  <tag/&dollar;FA-$FF/
+  Outside the compiler window. $FC is the UCGS_ADRBANK cell: the
+  runtime image-bank byte, seeded by the startup module (the fork crt0
+  seeds $02; a hosted system seeds its own image bank). Generated
+  address materializers load it instead of emitting a literal bank
+  byte, so one object image runs in any bank; generated code only
+  reads it. The rest are unowned.
 </descrip>
 
 
